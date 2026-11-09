@@ -141,7 +141,7 @@ func runDirectMode(me *Identity, peerAddr, peerPubFile, listen, ifname, tunCIDR 
 		log.Fatal(err)
 	}
 	log.Printf("UDP %s <-> peer %s", conn.LocalAddr(), remote)
-	tr := &udpTransport{conn: conn, remote: remote}
+	tr := newUDPTransport(conn, remote)
 
 	dev := createAndConfigureTUN(ifname, tunCIDR)
 	dp := newDirectPeer(me, peerPub, tr, dev, initiate)

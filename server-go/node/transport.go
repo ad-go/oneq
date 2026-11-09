@@ -20,20 +20,39 @@ type transport interface {
 	Close() error
 }
 
-// --- direct UDP (unchanged behavior from before relay support) ---
+// --- direct UDP: handshake messages (INIT/RESP) are fragmented on the wire (fragment.go),
+// matching the real Python node, which always does — both are bigger than maxDgram (1200B). DATA
+// packets are sent as a single datagram, never fragmented, in Python or here. ---
 
 type udpTransport struct {
 	conn   *net.UDPConn
 	remote *net.UDPAddr
+	reasm  *Reassembler
+}
+
+func newUDPTransport(conn *net.UDPConn, remote *net.UDPAddr) *udpTransport {
+	return &udpTransport{conn: conn, remote: remote, reasm: NewReassembler()}
 }
 
 func (t *udpTransport) Send(msg []byte) error {
-	_, err := t.conn.WriteToUDP(msg, t.remote)
-	return err
+	if len(msg) == 0 || (msg[0] != mInit && msg[0] != mResp) {
+		_, err := t.conn.WriteToUDP(msg, t.remote)
+		return err
+	}
+	frags, err := Fragment(msg)
+	if err != nil {
+		return err
+	}
+	for _, f := range frags {
+		if _, err := t.conn.WriteToUDP(f, t.remote); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *udpTransport) Recv() ([]byte, error) {
-	buf := make([]byte, initLen+64) // INIT_LEN (2349) is the largest message; see the 2026-11-09 session notes for the truncation bug this avoids
+	buf := make([]byte, 2048) // every datagram direct mode receives is now <= maxDgram (1200B, handshake fragments) or a DATA packet (TUN MTU + overhead)
 	for {
 		n, from, err := t.conn.ReadFromUDP(buf)
 		if err != nil {
@@ -42,7 +61,14 @@ func (t *udpTransport) Recv() ([]byte, error) {
 		if from.String() != t.remote.String() {
 			continue // not our configured peer; direct mode talks to exactly one address
 		}
-		return buf[:n], nil
+		dgram := buf[:n]
+		if len(dgram) > 0 && dgram[0] == tFrag {
+			if msg := t.reasm.Feed(from.String(), dgram); msg != nil {
+				return msg, nil
+			}
+			continue // incomplete; wait for the rest of this message's fragments
+		}
+		return dgram, nil
 	}
 }
 

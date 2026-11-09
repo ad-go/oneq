@@ -27,10 +27,10 @@ So a Go node, a Python node and the Rust client all speak the identical wire pro
 all three can *load* each other's exported private keys (Rust needs a fresh identity, matching the
 2026-11-08 session's finding when migrating a host from the Python node to the Rust client).
 
-## Real TUN, real ping — five times
+## Real TUN, real ping — six times
 
 Real TUN interfaces, real ICMP packets round-tripping through TUN → encrypt → transport → decrypt →
-TUN, **0% packet loss**, proven five times with growing scope, all 2026-11-09 except the first:
+TUN, **0% packet loss**, proven six times with growing scope, all 2026-11-09 except the first:
 
 1. **Direct P2P** (`10.77.0.1`/`10.77.0.2`, UDP on loopback): two instances, manual key exchange.
 2. **Relay, one peer**: both nodes logged in with a relay account, registered their keys, looked
@@ -50,6 +50,10 @@ TUN, **0% packet loss**, proven five times with growing scope, all 2026-11-09 ex
 5. **Re-discovery without a restart**: node A started alone (no peers — it now proceeds instead of
    exiting), node C joined ~18s later; A's log shows `meshing with newly discovered <C's id>` at the
    next 30s poll, a session came up, and the ping succeeded — no restart of A involved.
+6. **Direct P2P again, now with fragmented handshakes**: the same two-instance direct mode as test
+   1, but with the INIT/RESP now actually split into `FRAG` datagrams on the wire (see "What's
+   implemented" below) instead of one oversized raw datagram — a regression check after that
+   framing change, not just the cross-language fragment/reassemble proof in `fragment_test.go`.
 
 Tests 2, 3 and 4 forced each ping through its own TUN device with policy routing (`ip rule`/`ip
 route ... table N`), since testing several nodes of the *same* mesh on *one* test host puts every
@@ -85,6 +89,18 @@ TUN interface on the same `/24` and the kernel can't otherwise tell them apart; 
 - **macOS/Windows TUN interface configuration** (`main.go`'s `configureInterface`, added this day):
   best-effort `ifconfig`/`netsh` commands for assigning the address — see the gap below, this one
   is unverified.
+- **Handshake fragmentation** (`fragment.go`'s `Fragment`/`Reassembler`, direct UDP mode only):
+  INIT (2349B) and RESP (2233B) are both bigger than `maxDgram` (1200B), so the real Python node
+  *always* splits them into `FRAG` datagrams on the wire — before this, a direct-mode Go node sent
+  each as one raw oversized UDP datagram, which two Go instances could still talk to each other
+  with (hence the earlier "real ping" tests passing), but which a **real Python node could not have
+  understood at all** (its `on_udp` only recognizes `T_FRAG`-wrapped chunks for handshake
+  messages) — a genuine wire-interop gap, not just a robustness nice-to-have. Proven both ways
+  against the real `oneqtunel.py`: Go fragments, the real `Reassembler` reassembles it correctly;
+  the real `fragment()` splits a message, Go's `Reassembler` reassembles that correctly too (see
+  `fragment_test.go`'s `TestFragmentInteropWithPython`). DATA packets are never fragmented, in
+  Python or here. Relay mode is unaffected (handshake messages travel over a WebSocket frame, not
+  a UDP datagram, so there's no MTU to split around).
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
@@ -97,9 +113,6 @@ for all of this)
   changing) — relay mode sidesteps needing this for connectivity (the relay forwards everything),
   but a real deployment still wants direct paths when possible, and direct mode has no fallback to
   relay if its one fixed peer address stops working.
-- Fragmentation (`FRAG`/`T_PUNCH` messages) — packets larger than fit in one UDP datagram are not
-  split; the TUN MTU (1220) keeps this from mattering in the ping tests, but a real deployment needs
-  it.
 - macOS/Windows TUN interface configuration is implemented (see above) but **untested** — no
   macOS/Windows host was exercised for this session's change, only read against the common
   `ifconfig utunN`/`netsh interface ip` patterns; `client/core/src/routes_os.rs` remains the
