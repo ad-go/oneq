@@ -84,8 +84,8 @@ func (t *udpTransport) Close() error { return t.conn.Close() }
 // filtered here, since unlike udpTransport this is not talking to just one peer. ---
 
 type relayMux struct {
-	ws    *websocket.Conn
-	wmu   sync.Mutex
+	ws  *websocket.Conn
+	wmu sync.Mutex
 }
 
 func newRelayMux(ws *websocket.Conn) *relayMux { return &relayMux{ws: ws} }

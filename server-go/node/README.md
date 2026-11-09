@@ -101,6 +101,16 @@ TUN interface on the same `/24` and the kernel can't otherwise tell them apart; 
   `fragment_test.go`'s `TestFragmentInteropWithPython`). DATA packets are never fragmented, in
   Python or here. Relay mode is unaffected (handshake messages travel over a WebSocket frame, not
   a UDP datagram, so there's no MTU to split around).
+- **NAT classification** (`nat.go`, a STUN *client* mirroring `oneqnat.py`'s `classify`/
+  `NatProber`/`predict_delta`/`double_nat`/`can_punch`): three Binding-request transactions against
+  a relay's STUN service (to its main port, its alt port, and the main port with CHANGE-REQUEST)
+  tell apart `open`/`cone`/`port-restricted`/`symmetric`/`blocked`, exactly like the real node.
+  Exposed as a standalone tool, `-natcheck host:port`, mirroring the project's existing `natcheck`
+  (Rust) and `nat_check` (Python CLI) — run it against any relay's `-stun-port`. Verified live
+  against the real `server-go` relay's real STUN server: classified `open` on localhost (correctly
+  — no NAT between a process and itself), mapped port matching the local port. The decision logic
+  itself (`PredictDelta`/`DoubleNAT`/`CanPunch`) is unit-tested against worked examples from
+  `oneqnat.py`'s own logic, traced through by hand.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
@@ -109,10 +119,13 @@ for all of this)
   which flags are given, not negotiated/attempted per peer.
 - IPv6: not actually a gap for this project — `meshdb.create_community` only accepts IPv4 subnets,
   so a mesh's own traffic is always IPv4; `mesh.go`'s `ipv4Dst` matches that.
-- NAT traversal / STUN client, port mapping, NAT classification, roaming (the peer's address
-  changing) — relay mode sidesteps needing this for connectivity (the relay forwards everything),
-  but a real deployment still wants direct paths when possible, and direct mode has no fallback to
-  relay if its one fixed peer address stops working.
+- **Using** the NAT classification above: nothing feeds it into the mesh yet — no candidate
+  gathering, no hole punching (`T_PUNCH`), no automatically sending a measured `nat` field on
+  `PUT .../nodes/{nid}` (the relay already accepts and stores one, see `server-go/README.md`), no
+  port mapping (`oneqportmap.py`'s PCP/NAT-PMP/UPnP — not ported at all), roaming (the peer's
+  address changing). `nat.go`'s classifier is a correct, verified building block, not yet wired to
+  anything; direct mode still needs its one fixed peer address to work and has no fallback to relay
+  if that breaks.
 - macOS/Windows TUN interface configuration is implemented (see above) but **untested** — no
   macOS/Windows host was exercised for this session's change, only read against the common
   `ifconfig utunN`/`netsh interface ip` patterns; `client/core/src/routes_os.rs` remains the

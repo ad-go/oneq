@@ -79,9 +79,17 @@ func main() {
 	peerNodeID := flag.String("peer-node-id", "", "32 hex chars: connect to only this community member instead of all of them (relay mode)")
 	name := flag.String("name", "", "name to register this node under (relay mode; default: hostname)")
 
+	natcheck := flag.String("natcheck", "", "host:port of a relay's STUN service (its -stun-port): measure this machine's NAT and exit, without joining anything")
+	natcheckAltPort := flag.Int("natcheck-alt-port", 0, "the relay's alt STUN port (default: the -natcheck port + 1)")
+	natcheckChangePort := flag.Int("natcheck-change-port", 0, "the relay's change STUN port (default: the -natcheck port + 2)")
+
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("oneqnode-go " + Version)
+		return
+	}
+	if *natcheck != "" {
+		runNatCheck(*natcheck, *natcheckAltPort, *natcheckChangePort)
 		return
 	}
 
