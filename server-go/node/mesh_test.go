@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"net"
 	"testing"
 )
 
@@ -55,11 +56,71 @@ func TestInitiatorDecisionUsesRawPub(t *testing.T) {
 		t.Fatal("test construction bug: expected the raw-pub rule to say responder (false)")
 	}
 
-	mn := &meshNode{me: me, byID: map[string]*peerConn{}, byIP: map[string]*peerConn{}, byDirectAddr: map[string]*peerConn{}}
-	p := mn.addPeer(peerNodeID, peerPub, nil, "")
+	mn := newTestMeshNode(me, nil)
+	p := mn.addPeer(peerNodeID, peerPub, nil, nil, "")
 	// If this were still comparing NodeID (the bug), p.initiator would be true here, and addPeer
 	// would have already called sendInit on a nil mux and panicked before we got this far.
 	if p.initiator {
 		t.Fatal("addPeer decided initiator=true using the old NodeID-based rule; expected false (raw-pub rule)")
+	}
+}
+
+func newTestMeshNode(me *Identity, myMAC []byte) *meshNode {
+	return &meshNode{
+		me: me, myMAC: myMAC,
+		byID: map[string]*peerConn{}, byIP: map[string]*peerConn{}, byMAC: map[string]*peerConn{},
+		byDirectAddr: map[string]*peerConn{},
+	}
+}
+
+func mustMAC(s string) []byte {
+	mac, err := net.ParseMAC(s)
+	if err != nil {
+		panic(err)
+	}
+	return mac
+}
+
+// TestAcceptFrameRejectsSpoofedMAC guards the anti-spoofing checks ported from oneqnode.py's
+// _deliver (mesh.go's acceptFrame): a member may only send frames claiming its own MAC, never
+// another known member's and never ours — otherwise one member could impersonate another on the
+// virtual Ethernet segment just by setting the source MAC of a frame it forwards.
+func TestAcceptFrameRejectsSpoofedMAC(t *testing.T) {
+	me, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	myMAC := mustMAC("02:00:00:00:00:01")
+	mn := newTestMeshNode(me, myMAC)
+
+	victimMAC := mustMAC("02:00:00:00:00:02")
+	victim := mn.addPeer([]byte("victim_node_id16"), make([]byte, pubLen), victimMAC, nil, "")
+
+	attackerMAC := mustMAC("02:00:00:00:00:03")
+	attacker := mn.addPeer([]byte("attack_node_id16"), make([]byte, pubLen), attackerMAC, nil, "")
+
+	frame := func(srcMAC []byte) []byte {
+		f := make([]byte, 14)
+		copy(f[0:6], mustMAC("02:00:00:00:00:ff")) // dst doesn't matter for this check
+		copy(f[6:12], srcMAC)
+		return f
+	}
+
+	if mn.acceptFrame(attacker, frame(victimMAC)) {
+		t.Fatal("accepted a frame from attacker claiming victim's MAC as source — spoofing not caught")
+	}
+	if mn.acceptFrame(attacker, frame(myMAC)) {
+		t.Fatal("accepted a frame claiming this node's own MAC as source — spoofing not caught")
+	}
+	if !mn.acceptFrame(attacker, frame(attackerMAC)) {
+		t.Fatal("rejected a frame from attacker claiming its own MAC — should be accepted")
+	}
+	if !mn.acceptFrame(victim, frame(victimMAC)) {
+		t.Fatal("rejected a frame from victim claiming its own MAC — should be accepted")
+	}
+
+	unknownMAC := mustMAC("02:00:00:00:00:09") // a host bridged behind attacker, not a mesh member
+	if !mn.acceptFrame(attacker, frame(unknownMAC)) {
+		t.Fatal("rejected a frame with an unlearned source MAC — should be accepted (no owner recorded)")
 	}
 }

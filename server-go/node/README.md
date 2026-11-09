@@ -1,10 +1,12 @@
 # oneqnode-go (v0.1.0) — experimental
 
 A Go reimplementation of the `tunmesh-pq/v2` node protocol (`server/meshproto.py` + the primitives
-it reuses from `server/oneqtunel.py`), with a real TUN interface. Built 2026-11-09 as a sizing/
-speed prototype alongside `server-go/` (the relay prototype) — **not** a replacement for the Rust
-client or Python node in any deployment. Versioned independently (bump `Version` in `version.go`
-whenever this directory's behavior changes).
+it reuses from `server/oneqtunel.py`), with a real network interface — a TAP device as of
+2026-11-09 (see "Foundational gap found" below for why; it started the day as a TUN/L3 interface,
+which several sections below still describe historically). Built 2026-11-09 as a sizing/speed
+prototype alongside `server-go/` (the relay prototype) — **not** a replacement for the Rust client
+or Python node in any deployment. Versioned independently (bump `Version` in `version.go` whenever
+this directory's behavior changes).
 
 ## Why this is notable
 
@@ -97,7 +99,9 @@ Network-namespace isolation replaced it for that reason.
   `RespConsume`), hybrid X25519 + ML-KEM-768, matching `meshproto.py` byte for byte.
 - Transport encryption: `MSession` (ChaCha20-Poly1305, DATA/RLY framing, 1024-bit replay window —
   `oneqtunel.ReplayWindow`'s exact semantics, not a smaller stand-in).
-- A real TUN interface (`golang.zx2c4.com/wireguard/tun`, the same library WireGuard itself uses).
+- A real network interface — originally a TUN device (`golang.zx2c4.com/wireguard/tun`, the same
+  library WireGuard itself uses), replaced 2026-11-09 by a TAP device (`tap_linux.go`) to match the
+  real mesh's L2 design; see "Foundational gap found" below.
 - **Direct UDP P2P** (`transport.go`'s `udpTransport`, `main.go`'s `runDirectMode`): exactly two
   instances, peer address/public key given on the command line / a file, unchanged since first
   written.
@@ -106,8 +110,9 @@ Network-namespace isolation replaced it for that reason.
   discover every other community member (or just one, with `-peer-node-id`) via
   `GET /v1/c/{comm}/nodes`, then mesh with each of them over one multiplexed `/v1/relay` WebSocket
   (bearer-token authenticated, matching the relay's `claims()` check): one handshake and one
-  `MSession` per peer, TUN packets routed to the right peer by matching the packet's IPv4
-  destination against the relay-allocated address of each (`mesh.go`'s `byIP`).
+  `MSession` per peer. Originally routed TUN packets to a peer by IPv4 destination; since
+  2026-11-09 this is a real L2 switch instead, routing Ethernet frames by destination MAC
+  (`mesh.go`'s `byMAC`) — see "Foundational gap found" below.
 - **Session maintenance** (`mesh.go`'s `tick`/`direct.go`'s `tick`, both modes), mirroring
   `oneqtunel.py`'s `Peer._tick`: a session is renewed (fresh INIT) once it's `REKEY_AFTER` (120s)
   old, retried every `HS_RETRY` (5s) until it lands, well before the hard `REJECT_AFTER` cutoff
@@ -117,9 +122,9 @@ Network-namespace isolation replaced it for that reason.
   /v1/c/{comm}/nodes` every 30s and meshes with anyone new, so a community member that joins after
   this node started still gets found — also proven live. Starting with zero peers (nobody else
   registered yet) no longer exits; it proceeds and keeps looking.
-- **macOS/Windows TUN interface configuration** (`main.go`'s `configureInterface`, added this day):
-  best-effort `ifconfig`/`netsh` commands for assigning the address — see the gap below, this one
-  is unverified.
+- ~~macOS/Windows TUN interface configuration~~ — added this day, then removed the same day when
+  the TUN→TAP change made it moot: `tap_other.go` fails clearly on those platforms instead (no TAP
+  driver exists in this project for either yet — see the gap below).
 - **Handshake fragmentation** (`fragment.go`'s `Fragment`/`Reassembler`, direct UDP mode only):
   INIT (2349B) and RESP (2233B) are both bigger than `maxDgram` (1200B), so the real Python node
   *always* splits them into `FRAG` datagrams on the wire — before this, a direct-mode Go node sent
@@ -212,7 +217,30 @@ so unlike `Write` it's fine at `offset=0` — this was not it). A real peer decr
 IP packet as if it were an Ethernet frame (or vice versa) gets nonsense and silently drops it; no
 ARP, no MAC handling, no Ethernet framing exists anywhere in this node at all. Fixing this for real
 is a structural change (TAP device creation, frame constructon/parsing, MAC allocation) across
-`main.go`/`mesh.go`/`direct.go`, not a patch — not attempted yet.
+`main.go`/`mesh.go`/`direct.go`, not a patch.
+
+**Implemented the same day.** `tap_linux.go` opens `/dev/net/tun` with `IFF_TAP|IFF_NO_PI` (exactly
+`oneqnode.py`'s `Tap`/`configure_tap`'s ioctl and `ip` command sequence — no virtio header at all
+with `IFF_NO_PI`, so none of the old TUN code's offset juggling is needed); `tap_other.go` fails
+clearly on macOS/Windows instead of silently running the old, incompatible L3 path (no TAP driver
+exists in this project for either yet). `mesh.go` is now a real L2 switch, not an L3 router:
+`pumpTunOut` reads a full Ethernet frame and routes by **destination MAC** (`byMAC` — `mac_owner` in
+`oneqnode.py`, populated from the relay's node list, which already reports each member's allocated
+MAC); a known unicast MAC goes to exactly that peer (`sendFrameTo`), anything else — broadcast,
+multicast, or a unicast MAC nobody here has learned — floods to every peer (`floodFrame`), same as a
+real switch. `acceptFrame` ports `oneqnode.py`'s `_deliver` anti-spoofing checks: a peer may only
+send frames claiming its own MAC (and, for an IPv4/ARP frame, its own IPv4 source address), never
+another known member's or this node's own. Deliberately not ported: `mac_table` (dynamic MAC
+learning for a host bridged behind a peer) and any ARP-proxy logic — there isn't one in the real
+node either; ARP just works, because the real kernel on each end answers it natively once its
+request/reply frame is switched across like any other frame.
+
+**Verified live, genuinely isolated (two Linux network namespaces, two independent TAP devices, a
+real `server-go` relay in between)**: both nodes' TAP interfaces came up with distinct, correctly
+`ip link`-assigned MACs; a real `ping` in both directions succeeded, 0% loss — the first real
+confirmation that frames (not just the handshake) survive this node's full TAP/L2 path end to end.
+**Not yet re-verified against real Python/Rust infrastructure** — that was Go-to-Go again, same as
+every test before the L2 gap was found; the next dock3 attempt is what actually closes this out.
 
 ## Installed on real infrastructure, 2026-11-09: z (relay) succeeded, dock3 (node) rolled back twice
 
@@ -274,23 +302,26 @@ for all of this)
 - Falling back from direct to relay (or trying both): it's one or the other, chosen at startup by
   which flags are given, not negotiated/attempted per peer.
 - IPv6: not actually a gap for this project — `meshdb.create_community` only accepts IPv4 subnets,
-  so a mesh's own traffic is always IPv4; `mesh.go`'s `ipv4Dst` matches that.
+  so a mesh's own traffic is always IPv4.
 - No hole punching beyond the opportunistic probe described above (`T_PUNCH`), no port mapping
   (`oneqportmap.py`'s PCP/NAT-PMP/UPnP — not ported at all), no roaming (the peer's address
   changing after the mesh started). Direct mode (the two-instance, non-relay mode) still needs its
   one fixed peer address to work and has no fallback to relay if that breaks.
-- macOS/Windows TUN interface configuration is implemented (see above) but **untested** — no
-  macOS/Windows host was exercised for this session's change, only read against the common
-  `ifconfig utunN`/`netsh interface ip` patterns; `client/core/src/routes_os.rs` remains the
-  project's actual, tested cross-platform reference.
+- TAP on macOS or Windows: `tap_other.go` fails clearly with "not yet implemented" rather than
+  attempting something fragile — macOS needs a kernel extension and Windows a signed driver
+  (`tap-windows6` or similar), neither bundled by this project. `client/core/src/routes_os.rs`
+  remains the project's actual, tested cross-platform (TUN-based, Rust) reference.
+- `mac_table` (dynamic MAC learning for a host bridged behind a mesh member, mirroring
+  `oneqnode.py`'s) and any ARP-proxy logic — not ported; this node is a pure L2 switch between
+  known mesh members only, same as the real one for that case, see `mesh.go`'s file header.
 - Persistence beyond the on-disk identity file.
 
 ## Build
 
 ```sh
-go build -o oneqnode-go .                                 # current OS (TUN creation needs root/administrator)
-GOOS=linux GOARCH=amd64 go build -o oneqnode-go-linux .    # or darwin/amd64, darwin/arm64, windows/amd64 —
-                                                            # Go cross-compiles natively
+go build -o oneqnode-go .                                 # current OS (TAP creation needs root; Linux only, see the gap list)
+GOOS=linux GOARCH=amd64 go build -o oneqnode-go-linux .    # cross-compiles fine for other GOOS/GOARCH, but only
+                                                            # runs (creates a TAP) on linux until tap_other.go is
 ./oneqnode-go -version
 ```
 

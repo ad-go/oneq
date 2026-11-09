@@ -161,6 +161,8 @@ type relayStunInfo struct {
 
 type registerResult struct {
 	IP   string
+	MAC  string
+	MTU  int
 	Stun *relayStunInfo
 }
 
@@ -206,12 +208,14 @@ func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name
 	}
 	var d struct {
 		IP   string         `json:"ip"`
+		MAC  string         `json:"mac"`
+		MTU  int            `json:"mtu"`
 		Stun *relayStunInfo `json:"stun"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
 		return nil, err
 	}
-	return &registerResult{IP: d.IP, Stun: d.Stun}, nil
+	return &registerResult{IP: d.IP, MAC: d.MAC, MTU: d.MTU, Stun: d.Stun}, nil
 }
 
 // UpdateEndpoints mirrors the same PUT .../nodes/{nid} call, this time reporting the NAT type and
@@ -260,6 +264,7 @@ type relayNode struct {
 	ID        string   `json:"id"`
 	Pub       string   `json:"pub"`
 	IP        string   `json:"ip"`
+	Mac       string   `json:"mac"`
 	Endpoints []string `json:"endpoints"`
 }
 

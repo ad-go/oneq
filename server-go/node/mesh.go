@@ -1,9 +1,23 @@
 // mesh.go: relay mode's multi-peer support (2026-11-09) — a meshNode discovers every other member
-// of the community via the relay's node list, decides per pair who initiates (the numerically
-// smaller node id — both sides compute this independently, so no coordination/flag is needed as it
-// was for the two-node direct-UDP mode's -initiate), and runs the handshake for each peer over the
-// relay's multiplexed WebSocket (relayMux, transport.go). TUN packets are routed to a peer by the
-// destination IPv4 address the relay allocated it, kept in byIP.
+// of the community via the relay's node list, decides per pair who initiates (comparing the raw
+// public key, not its node-id hash — see TestInitiatorDecisionUsesRawPub's header for why that
+// distinction is load-bearing; both sides compute this independently, so no coordination/flag is
+// needed as it was for the two-node direct-UDP mode's -initiate), and runs the handshake for each
+// peer over the relay's multiplexed WebSocket (relayMux, transport.go).
+//
+// This is an L2 switch, not an L3 router, matching the real mesh: ARCHITECTURE.md calls it
+// explicitly "o rețea Ethernet virtuală (L2, TAP)", and oneqnode.py "comută cadre Ethernet între
+// TAP și sesiuni" (switches Ethernet frames between its TAP device and sessions) — this node
+// originally used a TUN device and routed raw IP packets by destination address instead, which let
+// every earlier Go-to-Go test in this file's history pass (both sides shared the same wrong
+// assumption) while being structurally unable to exchange DATA with any real Python/Rust peer, found
+// only once a real handshake finally succeeded against one (node/README.md has the full story).
+// TAP frames are routed by destination MAC (byMAC — mac_owner in oneqnode.py); unicast to a known
+// MAC goes to exactly that peer (sendFrameTo), anything else — broadcast, multicast, or a unicast
+// MAC nobody here has learned — is flooded to every peer (floodFrame), same as a real switch. There
+// is deliberately no ARP-proxy logic anywhere: ARP works because the real kernel on each end
+// answers it natively over the tunnel, once its request/reply frame is switched there like any
+// other frame.
 //
 // Session maintenance (added later the same day) mirrors oneqtunel.py's Peer._tick: a session
 // older than REKEY_AFTER (120s, well before the hard REJECT_AFTER cutoff at 180s in crypto.go) is
@@ -25,13 +39,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"log"
 	"net"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.zx2c4.com/wireguard/tun"
 )
 
 const (
@@ -46,6 +59,7 @@ type peerConn struct {
 	id        []byte // 16 bytes
 	idHex     string
 	pub       []byte
+	mac       []byte // 6 bytes, relay-allocated (L2 switching key — see byMAC)
 	ip        net.IP
 	initiator bool
 
@@ -63,21 +77,24 @@ type peerConn struct {
 
 type meshNode struct {
 	me         *Identity
+	myMAC      []byte // this node's own relay-allocated MAC, for the anti-spoofing check in handleFrame
 	mux        *relayMux
-	dev        tun.Device
+	dev        *tapDevice
 	directConn *net.UDPConn // nil: no NAT classification was available, direct path disabled entirely
 	reasm      *Reassembler // handshake fragments arriving over the relay — see sendHandshakeMsg
 
 	mu           sync.RWMutex
 	byID         map[string]*peerConn
-	byIP         map[string]*peerConn
+	byIP         map[string]*peerConn // ip_owner: anti-spoofing only (the IPv4/ARP source a frame claims)
+	byMAC        map[string]*peerConn // mac_owner: who a destination/source MAC belongs to — the actual L2 switching table
 	byDirectAddr map[string]*peerConn
 }
 
-func newMeshNode(me *Identity, mux *relayMux, dev tun.Device, directConn *net.UDPConn) *meshNode {
+func newMeshNode(me *Identity, myMAC []byte, mux *relayMux, dev *tapDevice, directConn *net.UDPConn) *meshNode {
 	return &meshNode{
-		me: me, mux: mux, dev: dev, directConn: directConn, reasm: NewReassembler(),
-		byID: map[string]*peerConn{}, byIP: map[string]*peerConn{}, byDirectAddr: map[string]*peerConn{},
+		me: me, myMAC: myMAC, mux: mux, dev: dev, directConn: directConn, reasm: NewReassembler(),
+		byID: map[string]*peerConn{}, byIP: map[string]*peerConn{}, byMAC: map[string]*peerConn{},
+		byDirectAddr: map[string]*peerConn{},
 	}
 }
 
@@ -107,9 +124,11 @@ func bytesLess(a, b []byte) bool { return bytes.Compare(a, b) < 0 }
 // addPeer registers a community member discovered via the relay and, if we're the initiator for
 // this pair, sends the first INIT; maintainLoop takes over retrying and, later, renewing it.
 // endpoint is the peer's self-reported "ip:port" candidate for the direct path, or "" for none.
-func (mn *meshNode) addPeer(id, pub []byte, ip net.IP, endpoint string) *peerConn {
+// mac is nil if the relay didn't report one (shouldn't happen for a real community, but a missing
+// or malformed one just means this peer never receives unicast traffic, never a crash).
+func (mn *meshNode) addPeer(id, pub, mac []byte, ip net.IP, endpoint string) *peerConn {
 	idHex := hexID(id)
-	p := &peerConn{id: id, idHex: idHex, pub: pub, ip: ip, initiator: bytesLess(mn.me.Pub, pub)}
+	p := &peerConn{id: id, idHex: idHex, pub: pub, mac: mac, ip: ip, initiator: bytesLess(mn.me.Pub, pub)}
 	var addr *net.UDPAddr
 	if mn.directConn != nil && endpoint != "" {
 		addr, _ = net.ResolveUDPAddr("udp4", endpoint)
@@ -121,6 +140,9 @@ func (mn *meshNode) addPeer(id, pub []byte, ip net.IP, endpoint string) *peerCon
 	mn.byID[idHex] = p
 	if ip != nil {
 		mn.byIP[ip.String()] = p
+	}
+	if len(mac) == 6 {
+		mn.byMAC[hex.EncodeToString(mac)] = p
 	}
 	if addr != nil {
 		mn.byDirectAddr[addr.String()] = p
@@ -309,8 +331,11 @@ func (mn *meshNode) directRecvLoop() {
 		if len(pt) == 0 {
 			continue // the peer's keepalive; nothing to deliver, but it still proves the path works
 		}
-		if err := writeToTUN(mn.dev, pt); err != nil {
-			log.Printf("TUN write: %v", err)
+		if !mn.acceptFrame(p, pt) {
+			continue
+		}
+		if err := writeToTAP(mn.dev, pt); err != nil {
+			log.Printf("TAP write: %v", err)
 		}
 	}
 }
@@ -363,59 +388,118 @@ func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 			return
 		}
 		if len(pt) == 0 {
-			return // a peer's keepalive; nothing to deliver to the TUN
+			return // a peer's keepalive; nothing to deliver to the TAP
 		}
-		if err := writeToTUN(mn.dev, pt); err != nil {
-			log.Printf("TUN write: %v", err)
+		if !mn.acceptFrame(p, pt) {
+			return
+		}
+		if err := writeToTAP(mn.dev, pt); err != nil {
+			log.Printf("TAP write: %v", err)
 		}
 	}
 }
 
-// pumpTunOut reads outbound packets from the TUN device and routes each to the peer whose
-// relay-allocated address matches the packet's IPv4 destination (the community's own subnet is
-// always IPv4 — meshdb.create_community rejects anything else — so there's no IPv6 case to handle
-// here, unlike a general-purpose VPN).
+// acceptFrame mirrors oneqnode.py's _deliver's anti-spoofing checks: a member may only send frames
+// claiming its own MAC (and, for an IPv4 or ARP frame, its own IPv4 source address) — never another
+// known member's, and never ours. A frame this node hasn't learned a MAC owner for at all (a host
+// bridged behind peer p, not another mesh member itself) is accepted without that check, same as
+// Python; this node just never learns such MACs into a table of its own (mac_table, intentionally
+// not ported — no bridged-host use case has needed it yet).
+func (mn *meshNode) acceptFrame(p *peerConn, frame []byte) bool {
+	if len(frame) < 14 {
+		return false
+	}
+	src := frame[6:12]
+	if src[0]&1 != 0 || bytes.Equal(src, mn.myMAC) {
+		return false
+	}
+	mn.mu.RLock()
+	owner := mn.byMAC[hex.EncodeToString(src)]
+	mn.mu.RUnlock()
+	if owner != nil && owner != p {
+		return false // another member's MAC, claimed by someone else
+	}
+	var claimedIP net.IP
+	switch {
+	case len(frame) >= 34 && frame[12] == 0x08 && frame[13] == 0x00: // IPv4
+		claimedIP = net.IP(frame[26:30])
+	case len(frame) >= 42 && frame[12] == 0x08 && frame[13] == 0x06: // ARP
+		claimedIP = net.IP(frame[28:32])
+	}
+	if claimedIP != nil {
+		mn.mu.RLock()
+		ipOwner := mn.byIP[claimedIP.String()]
+		mn.mu.RUnlock()
+		if ipOwner != nil && ipOwner != p {
+			return false // another member's IP, claimed by someone else
+		}
+	}
+	return true
+}
+
+// pumpTunOut mirrors oneqnode.py's on_tap_frame: this is an L2 switch, not an L3 router — the OS
+// hands it full Ethernet frames (ARP included; the real kernel on each end answers ARP natively
+// over the tunnel, so no ARP-proxying logic is needed here at all), and the destination MAC decides
+// where a frame goes: a known unicast MAC goes to exactly that peer, anything else (broadcast,
+// multicast, or a unicast MAC this node hasn't learned) is flooded to every peer with a session —
+// exactly what a real Ethernet switch does with an unknown destination.
 func (mn *meshNode) pumpTunOut() {
 	bufs := [][]byte{make([]byte, 2048)}
 	sizes := make([]int, 1)
 	for {
 		n, err := mn.dev.Read(bufs, sizes, 0)
 		if err != nil {
-			log.Fatalf("TUN read: %v", err)
+			log.Fatalf("TAP read: %v", err)
 		}
 		if n == 0 {
 			continue
 		}
-		pkt := bufs[0][:sizes[0]]
-		dst := ipv4Dst(pkt)
-		if dst == "" {
+		frame := bufs[0][:sizes[0]]
+		if len(frame) < 14 {
 			continue
 		}
-		mn.mu.RLock()
-		p := mn.byIP[dst]
-		mn.mu.RUnlock()
-		if p == nil {
-			continue // destination isn't a known mesh member
+		dst := frame[:6]
+		if dst[0]&1 == 0 { // unicast
+			mn.mu.RLock()
+			p := mn.byMAC[hex.EncodeToString(dst)]
+			mn.mu.RUnlock()
+			if p != nil {
+				mn.sendFrameTo(p, frame)
+				continue
+			}
 		}
-		sess := p.sess.Load()
-		if sess == nil {
-			continue // handshake with this peer hasn't completed yet; drop rather than queue
-		}
-		ct, err := sess.Encrypt(pkt, mData)
-		if err != nil {
-			continue // session expired (Usable() false); maintainLoop will renew it shortly
-		}
-		if err := mn.sendData(p, ct); err != nil {
-			log.Printf("peer %s: send DATA: %v", p.idHex[:8], err)
-			continue
-		}
-		p.lastTx.Store(time.Now().UnixNano())
+		mn.floodFrame(frame)
 	}
 }
 
-func ipv4Dst(pkt []byte) string {
-	if len(pkt) < 20 || pkt[0]>>4 != 4 {
-		return ""
+// sendFrameTo encrypts and sends one Ethernet frame to a single peer (the unicast case, and each
+// individual send a flood expands into).
+func (mn *meshNode) sendFrameTo(p *peerConn, frame []byte) {
+	sess := p.sess.Load()
+	if sess == nil {
+		return // handshake with this peer hasn't completed yet; drop rather than queue
 	}
-	return net.IP(pkt[16:20]).String()
+	ct, err := sess.Encrypt(frame, mData)
+	if err != nil {
+		return // session expired (Usable() false); maintainLoop will renew it shortly
+	}
+	if err := mn.sendData(p, ct); err != nil {
+		log.Printf("peer %s: send DATA: %v", p.idHex[:8], err)
+		return
+	}
+	p.lastTx.Store(time.Now().UnixNano())
+}
+
+// floodFrame mirrors on_tap_frame's broadcast/multicast/unknown-unicast fallback: send to every
+// peer we have a session with (each has its own session key, so this is one Encrypt per peer).
+func (mn *meshNode) floodFrame(frame []byte) {
+	mn.mu.RLock()
+	peers := make([]*peerConn, 0, len(mn.byID))
+	for _, p := range mn.byID {
+		peers = append(peers, p)
+	}
+	mn.mu.RUnlock()
+	for _, p := range peers {
+		mn.sendFrameTo(p, frame)
+	}
 }

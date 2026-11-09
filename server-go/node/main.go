@@ -13,6 +13,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -22,12 +23,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
-	"golang.zx2c4.com/wireguard/tun"
 )
 
 func loadOrCreateIdentity(path string) (*Identity, error) {
@@ -153,7 +152,9 @@ func runDirectMode(me *Identity, peerAddr, peerPubFile, listen, ifname, tunCIDR 
 	log.Printf("UDP %s <-> peer %s", conn.LocalAddr(), remote)
 	tr := newUDPTransport(conn, remote)
 
-	dev := createAndConfigureTUN(ifname, tunCIDR)
+	// no relay here to allocate a MAC from — derived locally instead, since direct mode is exactly
+	// two nodes with nobody else to collide with (see deriveLocalMAC).
+	dev := createAndConfigureTAP(ifname, deriveLocalMAC(me.NodeID()), tunCIDR, 1220)
 	dp := newDirectPeer(me, peerPub, tr, dev, initiate)
 	go dp.maintainLoop()
 	go dp.pumpTunOut()
@@ -206,7 +207,15 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 	if tunCIDR == "" {
 		tunCIDR = reg.IP + "/24" // TODO: use the community's real prefix, not a hardcoded /24 — see README.md
 	}
-	dev := createAndConfigureTUN(ifname, tunCIDR)
+	mtu := reg.MTU
+	if mtu == 0 {
+		mtu = 1220 // a relay too old to report "mtu" in its registration response; meshdb's own default
+	}
+	myMAC, err := net.ParseMAC(reg.MAC)
+	if err != nil {
+		log.Fatalf("relay allocated a bad MAC %q: %v", reg.MAC, err)
+	}
+	dev := createAndConfigureTAP(ifname, reg.MAC, tunCIDR, mtu)
 
 	// opportunistic direct data path (mesh.go): only set up if the relay runs a STUN service to
 	// classify our own NAT against. Failure here is not fatal — relay mode works fine without it,
@@ -235,7 +244,7 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 		}
 	}
 
-	mn := newMeshNode(me, mux, dev, directConn)
+	mn := newMeshNode(me, myMAC, mux, dev, directConn)
 	if directConn != nil {
 		go mn.directRecvLoop()
 	}
@@ -266,7 +275,7 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 			log.Printf("peer %s: bad public key, skipping", n.ID)
 			continue
 		}
-		mn.addPeer(mustHexDecode(n.ID), pub, net.ParseIP(n.IP), firstEndpoint(n.Endpoints))
+		mn.addPeer(mustHexDecode(n.ID), pub, parseMACOrNil(n.Mac), net.ParseIP(n.IP), firstEndpoint(n.Endpoints))
 		log.Printf("meshing with %s (%s)", n.ID[:8], n.IP)
 	}
 
@@ -323,7 +332,7 @@ func discoverNewPeers(rc *relayClient, mn *meshNode, community, myIDHex, peerNod
 				log.Printf("peer %s: bad public key, skipping", n.ID)
 				continue
 			}
-			mn.addPeer(mustHexDecode(n.ID), pub, net.ParseIP(n.IP), firstEndpoint(n.Endpoints))
+			mn.addPeer(mustHexDecode(n.ID), pub, parseMACOrNil(n.Mac), net.ParseIP(n.IP), firstEndpoint(n.Endpoints))
 			log.Printf("meshing with newly discovered %s (%s)", n.ID[:8], n.IP)
 		}
 	}
@@ -343,6 +352,28 @@ func freshPoP(rc *relayClient, me *Identity, community, myIDHex string) *popProo
 		return nil
 	}
 	return pop
+}
+
+// parseMACOrNil tolerates a relay that didn't report a MAC at all (older server, or a malformed
+// value) — the peer just never receives unicast traffic (addPeer only adds it to byMAC when the
+// MAC parses), not a crash.
+func parseMACOrNil(s string) []byte {
+	mac, err := net.ParseMAC(s)
+	if err != nil {
+		return nil
+	}
+	return mac
+}
+
+// deriveLocalMAC is direct mode's fallback when there's no relay to allocate a MAC: locally
+// administered (the 0x02 bit, same convention nodes.go's deriveMAC uses), unicast, derived from
+// this node's own identity so it's stable across restarts without needing to ask anyone for one —
+// safe only because direct mode is exactly two peers with nobody else around to collide with.
+func deriveLocalMAC(nodeID []byte) string {
+	h := sha256.Sum256(append([]byte("oneq-go direct-mode mac"), nodeID...))
+	b := h[:6]
+	b[0] = (b[0] &^ 1) | 0x02
+	return net.HardwareAddr(b).String()
 }
 
 func firstEndpoint(eps []string) string {
@@ -396,76 +427,33 @@ func mustHexDecode(s string) []byte {
 	return b
 }
 
-// --- shared TUN setup. ---
+// --- shared TAP setup (2026-11-09: replaces an earlier TUN/L3 implementation — see mesh.go's file
+// header and node/README.md for why: the real mesh is L2, over TAP, switching Ethernet frames, not
+// routing IP packets, and a TUN-based node can complete the handshake with a real peer but can
+// never actually exchange DATA with one). ---
 
-// tunHeaderOffset reserves space at the front of every TUN write for the kernel's virtio_net_hdr
-// (10 bytes on Linux when IFF_VNET_HDR is negotiated — golang.zx2c4.com/wireguard/tun's CreateTUN
-// always requests it, and this kernel grants it). Device.Write fails with "invalid offset" if the
-// offset given is smaller than that size, which is exactly the real bug found and fixed 2026-11-09:
-// every TUN write in this package passed offset=0 until now, so no decrypted packet had ever
-// actually been delivered to a TUN device — every earlier same-day "0% packet loss" ping result
-// was a false positive (same-host kernel short-circuit: the destination address was locally
-// configured on another interface of the same machine, so the kernel answered without the tunnel
-// code running at all — caught by testing across genuinely separate network namespaces instead).
-// 16, not the exact 10, because the real constant isn't exported by the tun package; anything >= 10
-// satisfies the check, and Read needs no equivalent change (see writeToTUN's comment for why).
-const tunHeaderOffset = 16
-
-// writeToTUN delivers a decrypted packet to the TUN device, with the header space Write requires
-// (see tunHeaderOffset) — every DATA-packet delivery path (direct.go, mesh.go) goes through this
-// instead of calling dev.Write directly, so the fix lives in exactly one place.
-func writeToTUN(dev tun.Device, pt []byte) error {
-	buf := make([]byte, tunHeaderOffset+len(pt))
-	copy(buf[tunHeaderOffset:], pt)
-	_, err := dev.Write([][]byte{buf}, tunHeaderOffset)
+// writeToTAP delivers a decrypted Ethernet frame to the TAP device. IFF_NO_PI means the kernel
+// never prepends anything (unlike the IFF_VNET_HDR TUN case this replaced), so this is a plain
+// write — every DATA-packet delivery path (direct.go, mesh.go) goes through this one place anyway,
+// so a from-scratch low-level fix (should TAP ever need one) would too.
+func writeToTAP(dev *tapDevice, frame []byte) error {
+	_, err := dev.Write([][]byte{frame}, 0)
 	return err
 }
 
-func createAndConfigureTUN(ifname, cidr string) tun.Device {
-	dev, err := tun.CreateTUN(ifname, 1220)
+// createAndConfigureTAP creates the TAP interface and assigns it the relay-allocated MAC and
+// address, mirroring oneqnode.py's Tap + configure_tap exactly (see tap_linux.go/tap_other.go).
+func createAndConfigureTAP(ifname, mac, cidr string, mtu int) *tapDevice {
+	dev, err := createTAP(ifname)
 	if err != nil {
-		log.Fatalf("create TUN %s: %v (needs root/administrator)", ifname, err)
+		log.Fatalf("create TAP %s: %v (needs root/administrator)", ifname, err)
 	}
 	realName, _ := dev.Name()
-	log.Printf("TUN interface %s created", realName)
-	if err := configureInterface(realName, cidr); err != nil {
+	log.Printf("TAP interface %s created", realName)
+	if err := configureTAP(realName, mac, cidr, mtu); err != nil {
 		log.Fatalf("configure %s: %v", realName, err)
 	}
 	return dev
-}
-
-// configureInterface assigns the address and brings the interface up. Linux is exercised by every
-// live test in this project's session notes; the macOS and Windows branches below (added
-// 2026-11-09) are best-effort ports of the common `ifconfig utunN`/`netsh interface ip` patterns —
-// UNTESTED, no macOS/Windows host was exercised for this change (see README.md's gap list) — not
-// skipped outright, since getting the commands wrong in a way that's easy to fix beats not having
-// tried. client/core/src/routes_os.rs remains the project's actual cross-platform reference.
-func configureInterface(ifname, cidr string) error {
-	switch runtime.GOOS {
-	case "linux":
-		if err := run("ip", "addr", "add", cidr, "dev", ifname); err != nil {
-			return err
-		}
-		return run("ip", "link", "set", ifname, "up")
-	case "darwin":
-		ip, ipnet, err := net.ParseCIDR(cidr)
-		if err != nil {
-			return err
-		}
-		mask := net.IP(ipnet.Mask).String()
-		// utun devices are point-to-point; using the same address for local and "peer" (common for
-		// WireGuard-style utun setups) and a real netmask keeps the subnet visible to routing.
-		return run("ifconfig", ifname, "inet", ip.String(), ip.String(), "netmask", mask, "up")
-	case "windows":
-		ip, ipnet, err := net.ParseCIDR(cidr)
-		if err != nil {
-			return err
-		}
-		mask := net.IP(ipnet.Mask).String()
-		return run("netsh", "interface", "ip", "set", "address", "name=\""+ifname+"\"", "static", ip.String(), mask)
-	default:
-		return fmt.Errorf("configureInterface: unsupported OS %s", runtime.GOOS)
-	}
 }
 
 func run(name string, args ...string) error {

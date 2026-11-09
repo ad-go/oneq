@@ -11,15 +11,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.zx2c4.com/wireguard/tun"
 )
 
 type directPeer struct {
 	me       *Identity
 	peerPub  []byte
 	tr       transport
-	dev      tun.Device
+	dev      *tapDevice
 	initiate bool
 
 	sess   atomic.Pointer[MSession]
@@ -32,7 +30,7 @@ type directPeer struct {
 
 // newDirectPeer sends the first INIT immediately if we're the initiator (-initiate); maintainLoop
 // takes over retrying and, later, renewing it.
-func newDirectPeer(me *Identity, peerPub []byte, tr transport, dev tun.Device, initiate bool) *directPeer {
+func newDirectPeer(me *Identity, peerPub []byte, tr transport, dev *tapDevice, initiate bool) *directPeer {
 	d := &directPeer{me: me, peerPub: peerPub, tr: tr, dev: dev, initiate: initiate}
 	if initiate {
 		d.sendInit()
@@ -130,8 +128,8 @@ func (d *directPeer) handleFrame(data []byte) {
 		if len(pt) == 0 {
 			return // decrypt failure, or just the peer's keepalive — either way, nothing to deliver
 		}
-		if err := writeToTUN(d.dev, pt); err != nil {
-			log.Printf("TUN write: %v", err)
+		if err := writeToTAP(d.dev, pt); err != nil {
+			log.Printf("TAP write: %v", err)
 		}
 	}
 }
@@ -155,7 +153,7 @@ func (d *directPeer) pumpTunOut() {
 	for {
 		n, err := d.dev.Read(bufs, sizes, 0)
 		if err != nil {
-			log.Fatalf("TUN read: %v", err)
+			log.Fatalf("TAP read: %v", err)
 		}
 		if n == 0 {
 			continue
