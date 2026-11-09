@@ -2,6 +2,15 @@
 // oneqrelay.py — the wire format matches) before the WebSocket data-plane connection in
 // transport.go takes over: login for a bearer token, register this node's key for an address, and
 // look up a peer's public key by node id.
+//
+// Fails over between several configured relay URLs, mirroring oneqnode.py's Control class: try
+// each in order for login; once logged in, every call (do) retries on a network error or a
+// 429/5xx by rotating to the next URL and trying again, up to len(urls)*2+2 attempts total, same
+// bound Python uses. A bare 401 (expired/invalid token) re-logs-in against the *same* relay first,
+// matching Python's "self.token = None; continue" before any rotation. This covers login/
+// registration failover end to end; a WebSocket drop after that point is left to the process
+// restarting (systemd's Restart=on-failure, already how the project's real services are deployed)
+// rather than an in-place mux hot-swap, to keep this bounded.
 package main
 
 import (
@@ -11,41 +20,82 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 )
 
 type relayClient struct {
-	baseURL string
-	token   string
-	http    *http.Client // PQ-only TLS transport (tls.go) when baseURL is https; plain otherwise
+	urls []string // every configured relay, tried in order
+	idx  int      // which one is currently active
+
+	community, user, password string
+	tlsCfg                     *tls.Config
+
+	token string
+	http  *http.Client
 }
 
-func dialRelayClient(baseURL, community, user, password string, tlsCfg *tls.Config) (*relayClient, error) {
-	baseURL = strings.TrimSuffix(baseURL, "/")
-	hc := &http.Client{Timeout: 10 * time.Second}
-	if strings.HasPrefix(baseURL, "https://") {
-		hc.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+// dialRelayClient tries each url in turn, returning once login succeeds against one of them.
+func dialRelayClient(urls []string, community, user, password string, tlsCfg *tls.Config) (*relayClient, error) {
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("at least one relay URL is required")
 	}
-	body, _ := json.Marshal(map[string]string{"community": community, "user": user, "password": password})
-	resp, err := hc.Post(baseURL+"/v1/login", "application/json", bytes.NewReader(body))
+	clean := make([]string, len(urls))
+	for i, u := range urls {
+		clean[i] = strings.TrimSuffix(u, "/")
+	}
+	c := &relayClient{urls: clean, community: community, user: user, password: password, tlsCfg: tlsCfg,
+		http: &http.Client{Timeout: 10 * time.Second}}
+	var lastErr error
+	for i := range clean {
+		c.idx = i
+		if err := c.login(); err == nil {
+			return c, nil
+		} else {
+			lastErr = err
+			log.Printf("relay %s: %v, trying another", c.base(), err)
+		}
+	}
+	return nil, fmt.Errorf("no relay reachable: %w", lastErr)
+}
+
+func (c *relayClient) base() string { return c.urls[c.idx] }
+
+func (c *relayClient) rotate() {
+	c.idx = (c.idx + 1) % len(c.urls)
+	c.token = ""
+	log.Printf("switching to relay %s", c.base())
+}
+
+func (c *relayClient) client() *http.Client {
+	if strings.HasPrefix(c.base(), "https://") {
+		return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: c.tlsCfg}}
+	}
+	return c.http
+}
+
+func (c *relayClient) login() error {
+	body, _ := json.Marshal(map[string]string{"community": c.community, "user": c.user, "password": c.password})
+	resp, err := c.client().Post(c.base()+"/v1/login", "application/json", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("login: %s: %s", resp.Status, b)
+		return fmt.Errorf("login: %s: %s", resp.Status, b)
 	}
 	var d struct{ Token string `json:"token"` }
 	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
-		return nil, err
+		return err
 	}
-	return &relayClient{baseURL: baseURL, token: d.Token, http: hc}, nil
+	c.token = d.Token
+	return nil
 }
 
-func (c *relayClient) do(method, path string, body any) (*http.Response, error) {
+func (c *relayClient) doOnce(method, path string, body any) (*http.Response, error) {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -54,13 +104,51 @@ func (c *relayClient) do(method, path string, body any) (*http.Response, error) 
 		}
 		r = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, c.baseURL+path, r)
+	req, err := http.NewRequest(method, c.base()+path, r)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
-	return c.http.Do(req)
+	return c.client().Do(req)
+}
+
+// do mirrors oneqnode.py's Control._call: automatic re-login and failover to the next relay.
+func (c *relayClient) do(method, path string, body any) (*http.Response, error) {
+	maxAttempts := len(c.urls)*2 + 2
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if c.token == "" {
+			if err := c.login(); err != nil {
+				lastErr = err
+				c.rotate()
+				time.Sleep(200 * time.Millisecond)
+				continue
+			}
+		}
+		resp, err := c.doOnce(method, path, body)
+		if err != nil {
+			lastErr = err
+			c.rotate()
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			c.token = "" // retry against the same relay first; a real login failure will rotate next time around
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %s: %s", resp.Status, b)
+			c.rotate()
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		return resp, nil // any other status (2xx or a real 4xx) is for the caller to interpret
+	}
+	return nil, fmt.Errorf("no relay reachable: %w", lastErr)
 }
 
 // relayStunInfo is the "stun" field a PUT .../nodes response carries when the relay has a STUN
@@ -168,9 +256,9 @@ func (c *relayClient) ListNodes(community string) ([]relayNode, error) {
 	return d.Nodes, nil
 }
 
-// wsURL turns the relay's http(s):// base URL into the ws(s):// URL for /v1/relay.
+// wsURL turns the currently active relay's http(s):// base URL into the ws(s):// URL for /v1/relay.
 func (c *relayClient) wsURL(community, nodeIDHex string) string {
-	u := c.baseURL
+	u := c.base()
 	u = strings.Replace(u, "https://", "wss://", 1)
 	u = strings.Replace(u, "http://", "ws://", 1)
 	return u + "/v1/relay?comm=" + community + "&node=" + nodeIDHex

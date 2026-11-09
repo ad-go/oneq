@@ -148,14 +148,17 @@ func handleRelay(reg *registry, fl *fedLinks, auth *authStore) http.HandlerFunc 
 func main() {
 	addr := flag.String("addr", ":8088", "listen address")
 	origin := flag.String("origin", "", "this relay's federation name, e.g. x (required to accept/dial federation links)")
-	secretHex := flag.String("secret-hex", "", "64 hex chars shared with federation peers (overrides the persisted one in the database — use the same value on every federated instance)")
+	secretHex := flag.String("secret-hex", "", "64 hex chars shared with federation peers (overrides the persisted one in the database — use the same value on every federated instance). Never pass a real secret this way: it is visible in the process list; use -secret-file instead for anything but a quick local test.")
+	secretFile := flag.String("secret-file", "", "file containing the federation secret, base64 (oneqrelay.py's load_secret format — mode 600, at least 24 bytes decoded); takes precedence over -secret-hex")
 	dbPath := flag.String("db", "oneqrelay.db", "SQLite database file (created if missing)")
 	masterKeyFile := flag.String("master-key-file", "master.key", "AES-256 key (base64, 0600) that encrypts sensitive values at rest, e.g. the federation secret; generated on first run")
 	community := flag.String("community", "oneq/10.10.0.0/24", "comm/subnet to ensure exists at startup, e.g. oneq/10.10.0.0/24")
 	seedUser := flag.String("seed-user", "", "comm/user/password/role to create at startup for testing, e.g. oneq/admin/test123/admin")
 	stunPort := flag.Int("stun-port", 0, "UDP port for the STUN service (0 = disabled); uses stunPort, stunPort+1 (alt), stunPort+2 (change)")
-	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled)")
-	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional)")
+	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled). Never pass a real password this way; use -admin-password-file instead for anything but a quick local test.")
+	adminPasswordFile := flag.String("admin-password-file", "", "file containing the admin page password, one line (oneqrelay.py's load_admin_password format: mode 600, at least 12 chars); takes precedence over -admin-password")
+	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional). Never pass a real secret this way; use -admin-totp-file instead.")
+	adminTotpFile := flag.String("admin-totp-file", "", "oneqtotp.py's TotpStore JSON file ({\"secret\":...}); only the secret field is used here (recovery codes and persisted replay protection aren't ported, see totp.go). Takes precedence over -admin-totp-secret.")
 	requirePoP := flag.Bool("require-pop", false, "every node registration must prove possession of its private key (pop.go)")
 	tlsCert := flag.String("tls-cert", "", "PEM certificate file: serves HTTPS (post-quantum-only, see tls.go) instead of plain HTTP when this and -tls-key are both given")
 	tlsKey := flag.String("tls-key", "", "PEM private key file matching -tls-cert")
@@ -183,12 +186,18 @@ func main() {
 	}
 
 	var secret []byte
-	if *secretHex != "" {
+	switch {
+	case *secretFile != "":
+		secret, err = loadSecretFile(*secretFile) // base64, matching oneqrelay.py's load_secret
+		if err != nil {
+			log.Fatalf("-secret-file: %v", err)
+		}
+	case *secretHex != "":
 		secret, err = hex.DecodeString(*secretHex)
 		if err != nil || len(secret) != 32 {
 			log.Fatal("-secret-hex must be 64 hex chars (32 bytes)")
 		}
-	} else {
+	default:
 		secret, err = store.FederationSecret() // persisted (encrypted) in the database — stable across restarts
 		if err != nil {
 			log.Fatalf("federation secret: %v", err)
@@ -253,8 +262,22 @@ func main() {
 		}
 	}
 
-	if *adminPassword != "" {
-		acfg := &adminConfig{password: *adminPassword, totpSecret: *adminTotp, secret: secret}
+	adminPasswordResolved := *adminPassword
+	if *adminPasswordFile != "" {
+		adminPasswordResolved, err = loadAdminPasswordFile(*adminPasswordFile)
+		if err != nil {
+			log.Fatalf("-admin-password-file: %v", err)
+		}
+	}
+	adminTotpResolved := *adminTotp
+	if *adminTotpFile != "" {
+		adminTotpResolved, err = loadAdminTOTPFile(*adminTotpFile)
+		if err != nil {
+			log.Fatalf("-admin-totp-file: %v", err)
+		}
+	}
+	if adminPasswordResolved != "" {
+		acfg := &adminConfig{password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret}
 		mux.HandleFunc("GET /admin/", handleAdminPage())
 		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
 		mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
@@ -271,7 +294,7 @@ func main() {
 			mux.HandleFunc("POST /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerAdd(fpm)))
 			mux.HandleFunc("DELETE /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerDel(fpm)))
 		}
-		log.Printf("admin page enabled at /admin/ (TOTP %v)", *adminTotp != "")
+		log.Printf("admin page enabled at /admin/ (TOTP %v)", adminTotpResolved != "")
 	}
 
 	log.Printf("oneqrelay-go prototype listening on %s origin=%q fed-peers=%v (relay + node registry + auth + federation, see file header for scope)",

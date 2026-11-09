@@ -45,6 +45,7 @@ to the real Python function and vice versa. See each file's header comment and i
 | `pop.go` | `oneqpop.py` (proof of possession) — challenge issuance and proof verification | **cross-language round trip, both directions**: a Go-issued challenge answered by the real `oneqpop.answer()`, accepted by Go's `VerifyPoP`; a proof Go helped produce accepted by the real `oneqpop.verify()` — see `pop_test.go`'s `TestPoPInteropWithPython` |
 | `fed.go`'s `fedPeerManager` | `oneqadmin.py`'s `h_peer_add`/`h_peer_del` — runtime federation peer management | live: admin API adds a peer, a federation link comes up on both relays; admin API removes it, the link drops and does not reconnect |
 | `tls.go` | `pqtls.py`'s `client_context`/`server_context` + `pq_openssl.cnf` (TLS 1.3 only, X25519MLKEM768 only, no fallback) | **cross-language**: the real `pqtls.client_context()` (PQ-only OpenSSL config, no other group to fall back to) completes a handshake against this relay's `-tls-cert`/`-tls-key` HTTPS listener; the Go node's full login/register/WebSocket-connect flow (`node/tls.go`'s matching client config) completes the same way against it, cert-verified against a CA via `-relay-cafile` |
+| `secrets.go` | `oneqrelay.py`'s `load_secret`/`load_admin_password`, `oneqtotp.TotpStore`'s JSON format | live: a real base64 secret file accepted; wrong mode (644) and a too-short secret both rejected with the same messages `oneqrelay.py` gives |
 
 `store.go` fixed a real bug along the way: before persistence, the federation secret was random
 per process, so **every restart silently broke every federation link and invalidated every live
@@ -104,13 +105,26 @@ GOOS=linux   GOARCH=amd64 go build -o oneqrelay-go-linux .   # or darwin/amd64, 
 - `-community comm/subnet`: ensures that community exists at startup (default `oneq/10.10.0.0/24`).
 - `-seed-user comm/user/password/role`: creates a test account at startup if it doesn't already
   exist in the database.
-- `-admin-password` / `-admin-totp-secret`: enables `/admin/` (TOTP optional).
+- `-admin-password` / `-admin-totp-secret`: enables `/admin/` (TOTP optional). **Only for a quick
+  local test** — these put the real secret on the command line, visible in the process list;
+  `-admin-password-file`/`-admin-totp-file` (below) are the production-safe equivalents and take
+  precedence when given.
 - `-stun-port N`: STUN on UDP N (main), N+1 (alt), N+2 (change); 0 disables it.
 - `-origin NAME <peer-url> [<peer-url> ...]`: enables federation, dialing out to each peer's
   `/fed/v1/relay` and also accepting inbound links there.
 - `-secret-hex <64 hex chars>`: override the persisted federation secret with an explicit shared
   value (useful to force two independently-initialized instances onto the same secret); omit it to
-  use the one in the database, generated once and stable across restarts.
+  use the one in the database, generated once and stable across restarts. **Only for a quick local
+  test** (same process-list exposure as `-admin-password`); `-secret-file` is the production-safe
+  equivalent and takes precedence.
+- `-secret-file` / `-admin-password-file` / `-admin-totp-file` (`secrets.go`): read the federation
+  secret, admin password, or admin TOTP secret from a file instead of the command line — the exact
+  same file formats `oneqrelay.py` itself reads (`-secret-file`: base64, mode 600, ≥24 bytes
+  decoded; `-admin-password-file`: one line, mode 600, ≥12 chars; `-admin-totp-file`: `oneqtotp.py`'s
+  `TotpStore` JSON, `{"secret": "..."}` — only the secret field is used, recovery codes and
+  persisted replay protection aren't ported, see `totp.go`). An existing deployment's secret files
+  work unchanged. Verified live: a real base64 secret file is accepted; wrong file mode (644) and
+  a too-short secret are both rejected with the same messages `oneqrelay.py` would give.
 - `-require-pop`: every node registration (`PUT /v1/c/{comm}/nodes/{nid}`) must include a valid
   proof of possession (`pop.go`; get a challenge first from `POST .../nodes/{nid}/challenge`).
   Default off, matching `oneqrelay.py`'s own default.

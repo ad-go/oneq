@@ -162,6 +162,17 @@ Network-namespace isolation replaced it for that reason.
   node's own relay counterpart's HTTPS listener (see `server-go/README.md`'s `tls.go` row), and
   this node's full login/register/WebSocket-connect flow completes the same way, cert-verified,
   against it.
+- **Failover between several relays** (`relayclient.go`, mirroring `oneqnode.py`'s `Control`
+  class): `-relay-url` takes a space- or comma-separated list (`node.conf`'s `relays = r1 r2`
+  convention) — login tries each in order; once connected, every subsequent API call retries on a
+  network error or a 429/5xx by rotating to the next one (bounded to `len(urls)*2+2` attempts,
+  same as Python), and a bare 401 re-logs-in against the *same* relay first before rotating,
+  matching `Control`'s exact `_call` retry shape. Verified live: with the first relay in the list
+  simply not listening, the node logs the connection failure, rotates ("switching to relay..."),
+  and completes login/registration/mesh-connect against the second one. A WebSocket drop *after*
+  that point isn't hot-swapped in place — the process is meant to be run under a supervisor with
+  `Restart=on-failure` (as the project's real services already are), which retries the whole
+  sequence, including failover, from scratch.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
@@ -232,7 +243,9 @@ of the whole community. Every 30s it re-checks the community for anyone new (`di
 no restart needed when a member joins later — and keeps each session renewed indefinitely (see
 "Real TUN, real ping" above). If `-relay-url` is `https://...` (the relay started with
 `-tls-cert`/`-tls-key`), add `-relay-cafile <ca.pem>` to trust that CA's certificate; omit it to
-trust the system root store instead.
+trust the system root store instead. `-relay-url` also accepts several, space- or comma-separated
+(`-relay-url "https://x.1q.ro https://y.1q.ro"`) — login and every later API call fail over between
+them (see "Failover between several relays" above).
 
 ## Test
 

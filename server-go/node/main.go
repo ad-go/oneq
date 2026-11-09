@@ -73,7 +73,7 @@ func main() {
 	peerPubFile := flag.String("peer-pub-file", "", "path to the peer's public key, its <key-file>.pub (direct mode)")
 
 	// via-relay mode (any number of peers)
-	relayURL := flag.String("relay-url", "", "a server-go relay's base URL, e.g. http://127.0.0.1:8088 (enables relay mode instead of direct)")
+	relayURL := flag.String("relay-url", "", "one or more relay base URLs, space- or comma-separated, e.g. \"https://x.1q.ro https://y.1q.ro\" (enables relay mode instead of direct); fails over between them for login and every API call, mirroring oneqnode.py's Control")
 	community := flag.String("community", "oneq", "community name (relay mode)")
 	user := flag.String("user", "", "relay account username (relay mode)")
 	passwordFile := flag.String("password-file", "", "file containing the relay account password (relay mode; never pass a password on the command line)")
@@ -106,7 +106,7 @@ func main() {
 
 	switch {
 	case *relayURL != "":
-		runRelayMode(me, *relayURL, *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR, *relayCAFile)
+		runRelayMode(me, splitRelayURLs(*relayURL), *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR, *relayCAFile)
 	case *peerAddr != "" && *peerPubFile != "":
 		runDirectMode(me, *peerAddr, *peerPubFile, *listen, *ifname, *tunCIDR, *initiate)
 	default:
@@ -162,7 +162,7 @@ func runDirectMode(me *Identity, peerAddr, peerPubFile, listen, ifname, tunCIDR 
 
 // --- via-relay mode: discovers and meshes with every other community member (mesh.go). ---
 
-func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNodeID, name, ifname, tunCIDR, relayCAFile string) {
+func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFile, peerNodeID, name, ifname, tunCIDR, relayCAFile string) {
 	if user == "" || passwordFile == "" {
 		log.Fatal("relay mode needs -user and -password-file")
 	}
@@ -174,7 +174,7 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 	if err != nil {
 		log.Fatalf("-relay-cafile: %v", err)
 	}
-	rc, err := dialRelayClient(relayURL, community, user, strings.TrimSpace(string(pwBytes)), tlsCfg)
+	rc, err := dialRelayClient(relayURLs, community, user, strings.TrimSpace(string(pwBytes)), tlsCfg)
 	if err != nil {
 		log.Fatalf("relay login: %v", err)
 	}
@@ -187,11 +187,11 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 	if err != nil {
 		log.Fatalf("relay register: %v", err)
 	}
-	log.Printf("registered with relay, allocated %s", reg.IP)
+	log.Printf("registered with relay %s, allocated %s", rc.base(), reg.IP)
 
 	header := http.Header{"Authorization": {"Bearer " + rc.token}}
 	wsDialer := websocket.DefaultDialer
-	if strings.HasPrefix(relayURL, "https://") {
+	if strings.HasPrefix(rc.base(), "https://") {
 		d := *websocket.DefaultDialer
 		d.TLSClientConfig = tlsCfg
 		wsDialer = &d
@@ -200,7 +200,7 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 	if err != nil {
 		log.Fatalf("relay connect: %v", err)
 	}
-	log.Printf("connected to relay %s", relayURL)
+	log.Printf("connected to relay %s", rc.base())
 	mux := newRelayMux(ws)
 
 	if tunCIDR == "" {
@@ -217,7 +217,7 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 			log.Printf("direct path: UDP socket: %v (continuing relay-only)", err)
 		} else {
 			directConn = c
-			relayHost, hostErr := relayHostname(relayURL)
+			relayHost, hostErr := relayHostname(rc.base())
 			if hostErr != nil {
 				log.Printf("direct path: %v (continuing relay-only)", hostErr)
 			} else if info, err := classifyOwnNAT(directConn, relayHost, reg.Stun); err != nil {
@@ -316,6 +316,13 @@ func firstEndpoint(eps []string) string {
 		return ""
 	}
 	return eps[0]
+}
+
+// splitRelayURLs mirrors oneqconf.to_list's convention for -relay-url (node.conf's "relays = ..."
+// line): space- or comma-separated, matching oneqnode.py's Control, which fails over between them.
+func splitRelayURLs(s string) []string {
+	s = strings.ReplaceAll(s, ",", " ")
+	return strings.Fields(s)
 }
 
 // relayHostname extracts the bare host (no scheme, no port) from a relay base URL, for NAT
