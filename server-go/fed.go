@@ -10,6 +10,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -110,8 +111,9 @@ func handleFedAccept(origin string, secret []byte, fl *fedLinks, reg *registry) 
 }
 
 // dialFed: outbound connection to a peer's /fed/v1/relay (mirrors _fed_relay_client, one attempt;
-// main.go retries with backoff).
-func dialFed(peerURL, origin string, secret []byte, fl *fedLinks, reg *registry) error {
+// fedPeerManager retries with backoff). ctx being canceled closes the connection, ending the link
+// (used by RemovePeer to actually stop a link instead of just not reconnecting next time).
+func dialFed(ctx context.Context, peerURL, origin string, secret []byte, fl *fedLinks, reg *registry) error {
 	ts := time.Now().Unix()
 	emptyBodyHash := hex.EncodeToString(sha256.New().Sum(nil))
 	sig := fedSignature(secret, origin, ts, "GET", "/fed/v1/relay", emptyBodyHash)
@@ -125,8 +127,102 @@ func dialFed(peerURL, origin string, secret []byte, fl *fedLinks, reg *registry)
 	if err != nil {
 		return err
 	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-stop:
+		}
+	}()
 	runFedLink(conn, origin, "", fl, reg)
 	return nil
+}
+
+// fedPeerManager tracks outbound federation links the admin page can add/remove at runtime
+// (oneqadmin.py's h_peer_add/h_peer_del), on top of the ones given on the command line at startup
+// (-origin's positional args, added here too so both kinds share one add/remove/backoff path).
+type fedPeerManager struct {
+	origin string
+	secret []byte
+	fl     *fedLinks
+	reg    *registry
+
+	mu     sync.Mutex
+	peers  map[string]context.CancelFunc
+	config map[string]bool // which peers came from the command line, for the admin overview
+}
+
+func newFedPeerManager(origin string, secret []byte, fl *fedLinks, reg *registry) *fedPeerManager {
+	return &fedPeerManager{origin: origin, secret: secret, fl: fl, reg: reg,
+		peers: map[string]context.CancelFunc{}, config: map[string]bool{}}
+}
+
+// AddPeer starts (or, if already added, leaves alone) a reconnect-with-backoff loop to peerURL.
+func (m *fedPeerManager) AddPeer(peerURL string, fromConfig bool) {
+	m.mu.Lock()
+	if fromConfig {
+		m.config[peerURL] = true
+	}
+	if _, exists := m.peers[peerURL]; exists {
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.peers[peerURL] = cancel
+	m.mu.Unlock()
+
+	go func() {
+		backoff := time.Second
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			if err := dialFed(ctx, peerURL, m.origin, m.secret, m.fl, m.reg); err != nil {
+				log.Printf("federation dial %s: %v", peerURL, err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 15*time.Second {
+				backoff *= 2
+			}
+		}
+	}()
+}
+
+// RemovePeer stops a peer's link (active connection included) and its reconnect loop.
+func (m *fedPeerManager) RemovePeer(peerURL string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cancel, ok := m.peers[peerURL]
+	if !ok {
+		return false
+	}
+	cancel()
+	delete(m.peers, peerURL)
+	delete(m.config, peerURL)
+	return true
+}
+
+type fedPeerStatus struct {
+	URL        string
+	FromConfig bool
+}
+
+func (m *fedPeerManager) List() []fedPeerStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]fedPeerStatus, 0, len(m.peers))
+	for url := range m.peers {
+		out = append(out, fedPeerStatus{URL: url, FromConfig: m.config[url]})
+	}
+	return out
 }
 
 // runFedLink is both directions of the link, same as fed_link: send our hello, then read either the

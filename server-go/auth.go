@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
@@ -172,7 +173,18 @@ func handleLogin(a *authStore, guard *loginGuard) http.HandlerFunc {
 	}
 }
 
-// requireAuth wraps a handler, requiring "Authorization: Bearer <token>" for the {comm} in the path.
+type claimsCtxKey struct{}
+
+// claimsFrom reads back the *claims requireAuth put in the request context; nil if called on a
+// request that didn't go through requireAuth (a bug, not a runtime possibility for wired routes).
+func claimsFrom(req *http.Request) *claims {
+	c, _ := req.Context().Value(claimsCtxKey{}).(*claims)
+	return c
+}
+
+// requireAuth wraps a handler, requiring "Authorization: Bearer <token>" for the {comm} in the
+// path, and makes the claims (community, user, role) available to it via claimsFrom — mirrors
+// oneqrelay.py's self.claims(request, comm), whose return value every handler receives directly.
 func requireAuth(a *authStore, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		auth := req.Header.Get("Authorization")
@@ -189,6 +201,19 @@ func requireAuth(a *authStore, next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "token is for another community", http.StatusForbidden)
 			return
 		}
-		next(w, req)
+		next(w, req.WithContext(context.WithValue(req.Context(), claimsCtxKey{}, c)))
 	}
+}
+
+// requireCommAdmin wraps requireAuth's result, additionally requiring the community-account role
+// "admin" (not the separate admin-page operator password) — mirrors the `if c["r"] != "admin"`
+// checks in oneqrelay.py's h_put_relay/h_del_relay/h_put_route/h_del_route/h_put_exit_node/h_del_exit_node.
+func requireCommAdmin(a *authStore, next http.HandlerFunc) http.HandlerFunc {
+	return requireAuth(a, func(w http.ResponseWriter, req *http.Request) {
+		if claimsFrom(req).Role != "admin" {
+			http.Error(w, "administrator only", http.StatusForbidden)
+			return
+		}
+		next(w, req)
+	})
 }

@@ -1,9 +1,11 @@
 // Node registry HTTP API: PUT/GET/DELETE /v1/c/{comm}/nodes[/{nid}], GET /v1/c/{comm}.
 // Mirrors meshdb.py's join_node IP/MAC allocation exactly (same hash-based formulas, so a real
-// oneq node pointed at this prototype would get IPs allocated the same deterministic way) and
-// oneqrelay.py's h_put_node response shape. Backed by Store (store.go, SQLite) since 2026-11-09;
-// still skips: proof-of-possession, NAT info, relay delegation/offer, routes, per-user node quotas
-// enforcement, auth beyond the bearer token (claims()) — see main.go's file header for the rest.
+// oneq node pointed at this prototype would get IPs allocated the same deterministic way),
+// ownership/quota rules, and oneqrelay.py's h_put_node/h_list_nodes response shapes, including
+// proof-of-possession (pop.go) and the offer/relay-delegation/exit-node/routes fields routes.go and
+// relay.go add elsewhere. Still skips: NAT info beyond a bare type string (no endpoints/rendezvous
+// — the node doesn't do NAT traversal yet either, see server-go/node/README.md), per-community-
+// relay federation attachment tracking (relay_at) — see main.go's file header for the rest.
 package main
 
 import (
@@ -38,7 +40,7 @@ func allocIP(subnet string, nodeID []byte, taken map[string]bool) (string, error
 	ones, bits := ipnet.Mask.Size()
 	n := (1 << uint(bits-ones)) - 2
 	if n <= 0 {
-		return "", errBadSubnet
+		return "", regErrorf(http.StatusBadRequest, "bad subnet")
 	}
 	h := sha256.Sum256(append([]byte("alloc"), nodeID...))
 	start := int(h[0])<<56 | int(h[1])<<48 | int(h[2])<<40 | int(h[3])<<32 | int(h[4])<<24 | int(h[5])<<16 | int(h[6])<<8 | int(h[7])
@@ -56,29 +58,107 @@ func allocIP(subnet string, nodeID []byte, taken map[string]bool) (string, error
 			return ipStr, nil
 		}
 	}
-	return "", errCommFull
+	return "", regErrorf(http.StatusInsufficientStorage, "community address space is full")
 }
 
-var (
-	errBadSubnet = &httpErr{"bad subnet"}
-	errCommFull  = &httpErr{"community address space is full"}
-)
+// joinNode mirrors Registry.join_node: allocate-or-update a node record, enforcing ownership
+// (an existing node id belongs to whoever registered it first, unless the caller is a community
+// admin), a public-key mismatch (409: the id is a hash of the key, so this means tampering or a
+// collision), the PoP lock (`pop: true` once verified, from then on every update needs a proof),
+// community capacity and the owning account's node quota.
+func joinNode(store *Store, comm, user, role string, nid []byte, pubB64, name string, verified bool) (*NodeRecord, error) {
+	nidHex := hex.EncodeToString(nid)
+	c, err := store.GetCommunity(comm)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, regErrorf(http.StatusNotFound, "unknown community")
+	}
+	cur, err := store.GetNode(comm, nidHex)
+	if err != nil {
+		return nil, err
+	}
+	if cur != nil {
+		if cur.Owner != user && role != "admin" {
+			return nil, regErrorf(http.StatusForbidden, "node id belongs to another user")
+		}
+		if cur.Pub != pubB64 {
+			return nil, regErrorf(http.StatusConflict, "public key mismatch")
+		}
+		if cur.PoP && !verified {
+			return nil, regErrorf(http.StatusForbidden, "this node id is protected by a proof of possession of its key")
+		}
+		if verified {
+			cur.PoP = true
+		}
+		if name != "" {
+			cur.Name = name
+		}
+		if err := store.UpsertNode(comm, nidHex, cur); err != nil {
+			return nil, err
+		}
+		return cur, nil
+	}
+	n, err := store.CountNodes(comm)
+	if err != nil {
+		return nil, err
+	}
+	if n >= c.MaxNodes {
+		return nil, regErrorf(http.StatusInsufficientStorage, "community is full")
+	}
+	u, err := store.GetUser(comm, user)
+	if err != nil {
+		return nil, err
+	}
+	maxNodes := 5
+	if u != nil {
+		maxNodes = u.MaxNodes
+	}
+	owned, err := store.CountNodesByOwner(comm, user)
+	if err != nil {
+		return nil, err
+	}
+	if owned >= maxNodes {
+		return nil, regErrorf(http.StatusForbidden, "node quota exceeded for this user")
+	}
+	ips, macs, err := store.UsedIPsAndMACs(comm)
+	if err != nil {
+		return nil, err
+	}
+	ip, err := allocIP(c.Subnet, nid, ips)
+	if err != nil {
+		return nil, err
+	}
+	var mac string
+	for salt := byte(0); ; salt++ {
+		mac = deriveMAC(nid, salt)
+		if !macs[mac] {
+			break
+		}
+	}
+	rec := &NodeRecord{Pub: pubB64, Name: name, IP: ip, MAC: mac, Owner: user, PoP: verified}
+	if err := store.UpsertNode(comm, nidHex, rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
 
-type httpErr struct{ msg string }
-
-func (e *httpErr) Error() string { return e.msg }
-
-func handlePutNode(store *Store) http.HandlerFunc {
+func handlePutNode(store *Store, popSecret []byte, requirePoP bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")
+		c := claimsFrom(req)
 		raw, err := hex.DecodeString(nid)
 		if err != nil || len(raw) != 16 {
 			http.Error(w, "bad node id", http.StatusBadRequest)
 			return
 		}
 		var body struct {
-			Pub  string `json:"pub"`
-			Name string `json:"name"`
+			Pub    string          `json:"pub"`
+			Name   string          `json:"name"`
+			Offer  *bool           `json:"offer"`
+			Nat    *struct{ Type string `json:"type"` } `json:"nat"`
+			PoP    *popProofMsg    `json:"pop"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			http.Error(w, "bad body", http.StatusBadRequest)
@@ -94,53 +174,58 @@ func handlePutNode(store *Store) http.HandlerFunc {
 			http.Error(w, "node id does not match public key", http.StatusBadRequest)
 			return
 		}
-
-		subnet, mtu, ok := store.Community(comm)
-		if !ok {
-			http.Error(w, "unknown community", http.StatusNotFound)
+		verified := body.PoP != nil
+		if verified && !VerifyPoP(popSecret, nid, body.PoP, time.Now()) {
+			http.Error(w, "bad or expired proof of possession", http.StatusForbidden)
+			return
+		}
+		if !verified && requirePoP {
+			http.Error(w, "proof of possession required", http.StatusForbidden)
 			return
 		}
 
-		rec, err := store.GetNode(comm, nid)
+		rec, err := joinNode(store, comm, c.User, c.Role, raw, body.Pub, body.Name, verified)
 		if err != nil {
-			http.Error(w, "storage error", http.StatusInternalServerError)
+			writeRegErr(w, err)
 			return
 		}
-		if rec == nil {
-			ips, macs, err := store.UsedIPsAndMACs(comm)
-			if err != nil {
+		if body.Offer != nil {
+			rec.Offer = *body.Offer
+			if err := store.UpsertNode(comm, nid, rec); err != nil {
 				http.Error(w, "storage error", http.StatusInternalServerError)
 				return
 			}
-			ip, err := allocIP(subnet, raw, ips)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInsufficientStorage)
+		}
+		if body.Nat != nil {
+			rec.NatType = body.Nat.Type
+			if err := store.UpsertNode(comm, nid, rec); err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
 				return
 			}
-			var mac string
-			for salt := byte(0); ; salt++ {
-				mac = deriveMAC(raw, salt)
-				if !macs[mac] {
-					break
-				}
-			}
-			rec = &NodeRecord{Pub: body.Pub, Name: body.Name, IP: ip, MAC: mac}
-		} else if body.Name != "" {
-			rec.Name = body.Name
-		}
-		// owner left blank (no auth account model wired to node ownership yet in this prototype)
-		if err := store.UpsertNode(comm, nid, rec.Pub, rec.Name, rec.IP, rec.MAC, rec.Owner); err != nil {
-			http.Error(w, "storage error", http.StatusInternalServerError)
-			return
 		}
 
+		subnet, mtu, _ := store.Community(comm)
 		ones, _ := prefixOf(subnet)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		out := map[string]any{
 			"ip": rec.IP, "mac": rec.MAC, "prefix": ones, "mtu": mtu,
 			"subnet": subnet, "now_ms": time.Now().UnixMilli(),
-		})
+			"pop": popMode(requirePoP),
+		}
+		if rec.Offer {
+			if g, err := store.RelayGrant(comm, nid, time.Now().UnixMilli()); err == nil && g != nil {
+				out["relay_role"] = map[string]any{"max_kbps": g.MaxKbps, "exp": g.ExpMs}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(out)
 	}
+}
+
+func popMode(required bool) string {
+	if required {
+		return "required"
+	}
+	return "optional"
 }
 
 func prefixOf(cidr string) (int, int) {
@@ -152,7 +237,41 @@ func prefixOf(cidr string) (int, int) {
 	return ones, bits
 }
 
-func handleListNodes(store *Store, reg *registry) http.HandlerFunc {
+// handleChallenge issues a PoP challenge (pop.go) for a public key the caller claims; only the
+// holder of the matching private key can answer it, so this is safe to expose to any authenticated
+// community member (mirrors oneqrelay.py's h_challenge).
+func handleChallenge(popSecret []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		nid := req.PathValue("nid")
+		var body struct{ Pub string `json:"pub"` }
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		pub, err := base64.StdEncoding.DecodeString(body.Pub)
+		if err != nil {
+			http.Error(w, "bad public key", http.StatusBadRequest)
+			return
+		}
+		sum := sha256.Sum256(pub)
+		if hex.EncodeToString(sum[:16]) != nid {
+			http.Error(w, "node id does not match public key", http.StatusBadRequest)
+			return
+		}
+		ch, err := MakeChallenge(popSecret, pub, time.Now())
+		if err != nil {
+			http.Error(w, "bad public key", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(ch)
+	}
+}
+
+// handleListNodes mirrors h_list_nodes: {"nodes": [...members()...], "routes": [...], "origin": ...}
+// — a richer shape than a bare node array, matched here (not the bare array this prototype used
+// before 2026-11-09) so relayclient.go's real wire format matches oneqrelay.py's.
+func handleListNodes(store *Store, reg *registry, origin string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")
 		nodes, err := store.ListNodes(comm)
@@ -163,18 +282,62 @@ func handleListNodes(store *Store, reg *registry) http.HandlerFunc {
 		out := []map[string]any{}
 		for id, r := range nodes {
 			online := reg.get(comm+"/"+id) != nil
-			out = append(out, map[string]any{
-				"id": id, "pub": r.Pub, "ip": r.IP, "mac": r.MAC, "name": r.Name, "online": online,
-			})
+			item := map[string]any{
+				"id": id, "pub": r.Pub, "ip": r.IP, "mac": r.MAC, "name": r.Name, "owner": r.Owner,
+				"online": online, "offer": r.Offer, "exit_node": r.ExitNode,
+			}
+			if r.NatType != "" {
+				item["nat"] = map[string]any{"type": r.NatType}
+			} else {
+				item["nat"] = nil
+			}
+			if r.Offer {
+				if g, err := store.RelayGrant(comm, id, time.Now().UnixMilli()); err == nil && g != nil {
+					item["relay_role"] = map[string]any{"max_kbps": g.MaxKbps, "exp": g.ExpMs}
+				} else {
+					item["relay_role"] = nil
+				}
+			} else {
+				item["relay_role"] = nil
+			}
+			out = append(out, item)
+		}
+		routes, err := store.ListRoutes(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(out)
+		json.NewEncoder(w).Encode(map[string]any{"nodes": out, "routes": routesJSON(routes), "origin": origin})
 	}
 }
 
+func routesJSON(routes []RouteRecord) []map[string]any {
+	out := make([]map[string]any, 0, len(routes))
+	for _, r := range routes {
+		out = append(out, map[string]any{"cidr": r.CIDR, "via": r.Via, "by": r.By, "prio": r.Prio})
+	}
+	return out
+}
+
+// handleDeleteNode mirrors delete_node: only the owner or a community admin may remove a node id.
 func handleDeleteNode(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")
+		c := claimsFrom(req)
+		cur, err := store.GetNode(comm, nid)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if cur == nil {
+			http.Error(w, "unknown node", http.StatusNotFound)
+			return
+		}
+		if cur.Owner != c.User && c.Role != "admin" {
+			http.Error(w, "not your node", http.StatusForbidden)
+			return
+		}
 		if err := store.DeleteNode(comm, nid); err != nil {
 			http.Error(w, "storage error", http.StatusInternalServerError)
 			return

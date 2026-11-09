@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"net"
 	"net/http"
@@ -57,7 +58,7 @@ func TestFederationDeliversAcrossTwoRelays(t *testing.T) {
 	// B dials out to A (A accepts inbound federation links; this mirrors x/y/z each dialing its peers).
 	go func() {
 		for {
-			if err := dialFed(urlA, "B", secret, flB, regB); err == nil {
+			if err := dialFed(context.Background(), urlA, "B", secret, flB, regB); err == nil {
 				return // link closed cleanly (test ended)
 			}
 			time.Sleep(50 * time.Millisecond)

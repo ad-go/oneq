@@ -1,9 +1,13 @@
 // Admin page: a single operator password (+ optional TOTP), wire-compatible token format with
 // server/oneqadmin.py's make_admin_token/check_admin_token ("a1." + payload + signature, same HMAC
 // scheme as the community tokens but its own namespace/payload shape — see admin_test.go for the
-// cross-language check). Scope: login + an overview of connected nodes with delete, not the full
-// admin surface (community/user CRUD, federation peer management, update checking) — see the route
-// list in oneqadmin.py's docstring for everything still missing.
+// cross-language check). Scope (2026-11-09: now includes community/user CRUD, see
+// handleAdminCommAdd etc. below): login, overview, node delete, and community/account management —
+// not federation peer management from the page or update checking (the admin page's HTML form for
+// the CRUD below also isn't built — see server-go/README.md). Validation mirrors
+// oneqadmin.py's h_comm_add/h_comm_edit/h_comm_del/h_user_add/h_user_edit/h_user_del and
+// meshdb.py's create_community/update_community/delete_community/add_user/update_user/
+// set_password/set_disabled/delete_user.
 package main
 
 import (
@@ -11,10 +15,15 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
+
+// nameRe mirrors meshdb.NAME_RE: community and user names.
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,64}$`)
 
 const adminTokenTTL = time.Hour
 
@@ -138,6 +147,313 @@ func handleAdminDeleteNode(store *Store) http.HandlerFunc {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// --- communities: POST /admin/api/communities, PUT/DELETE /admin/api/c/{comm} ---
+
+func handleAdminCommAdd(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Name, Subnet string
+			MTU          *int
+			MaxNodes     *int `json:"max_nodes"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if !nameRe.MatchString(body.Name) {
+			http.Error(w, "name and subnet are required", http.StatusBadRequest)
+			return
+		}
+		_, ipnet, err := net.ParseCIDR(body.Subnet)
+		if err != nil || ipnet.IP.To4() == nil {
+			http.Error(w, "bad subnet", http.StatusBadRequest)
+			return
+		}
+		ones, _ := ipnet.Mask.Size()
+		if ones < 16 || ones > 29 {
+			http.Error(w, "subnet must be IPv4 between /16 and /29", http.StatusBadRequest)
+			return
+		}
+		mtu, maxNodes := 1380, 200
+		if body.MTU != nil {
+			mtu = *body.MTU
+		}
+		if body.MaxNodes != nil {
+			maxNodes = *body.MaxNodes
+		}
+		if mtu < 1000 || mtu > 1500 {
+			http.Error(w, "mtu and max_nodes must be numbers (max_nodes 1-100000)", http.StatusBadRequest)
+			return
+		}
+		if maxNodes < 1 || maxNodes > 100000 {
+			http.Error(w, "mtu and max_nodes must be numbers (max_nodes 1-100000)", http.StatusBadRequest)
+			return
+		}
+		if err := store.CreateCommunity(body.Name, ipnet.String(), mtu, maxNodes); err != nil {
+			http.Error(w, "community already exists", http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}
+}
+
+func handleAdminCommEdit(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm := req.PathValue("comm")
+		var body struct {
+			MTU      *int `json:"mtu"`
+			MaxNodes *int `json:"max_nodes"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if c, err := store.GetCommunity(comm); err != nil || c == nil {
+			http.Error(w, "unknown community", http.StatusNotFound)
+			return
+		}
+		if body.MTU != nil && (*body.MTU < 1000 || *body.MTU > 1500) {
+			http.Error(w, "bad mtu (1000-1500)", http.StatusBadRequest)
+			return
+		}
+		if body.MaxNodes != nil && (*body.MaxNodes < 1 || *body.MaxNodes > 100000) {
+			http.Error(w, "bad max_nodes (1-100000)", http.StatusBadRequest)
+			return
+		}
+		if err := store.UpdateCommunity(comm, body.MTU, body.MaxNodes); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}
+}
+
+func handleAdminCommDel(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm := req.PathValue("comm")
+		if req.URL.Query().Get("confirm") != comm {
+			http.Error(w, "confirm=<community name> is required", http.StatusBadRequest)
+			return
+		}
+		if c, err := store.GetCommunity(comm); err != nil || c == nil {
+			http.Error(w, "unknown community", http.StatusNotFound)
+			return
+		}
+		if err := store.DeleteCommunity(comm); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}
+}
+
+// --- users of a community: POST .../users, PUT/DELETE .../users/{user} ---
+
+func handleAdminUserAdd(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm := req.PathValue("comm")
+		var body struct {
+			User, Password, Role string
+			MaxNodes              *int `json:"max_nodes"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if body.User == "" || body.Password == "" {
+			http.Error(w, "user and password are required", http.StatusBadRequest)
+			return
+		}
+		if existing, err := store.GetUser(comm, body.User); err == nil && existing != nil {
+			http.Error(w, "user already exists (use the edit button to change it)", http.StatusConflict)
+			return
+		}
+		role := body.Role
+		if role == "" {
+			role = "user"
+		}
+		maxNodes := 5
+		if body.MaxNodes != nil {
+			maxNodes = *body.MaxNodes
+		}
+		if maxNodes < 0 || maxNodes > 10000 {
+			http.Error(w, "bad max_nodes (0-10000)", http.StatusBadRequest)
+			return
+		}
+		if !nameRe.MatchString(body.User) || (role != "user" && role != "admin") || len(body.Password) < 8 {
+			http.Error(w, "bad user name, role or password (min 8 chars)", http.StatusBadRequest)
+			return
+		}
+		hash, err := hashPassword(body.Password, 1<<15)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if err := store.CreateUser(comm, body.User, hash, role, maxNodes); err != nil {
+			http.Error(w, "unknown community", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}
+}
+
+func handleAdminUserEdit(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm, user := req.PathValue("comm"), req.PathValue("user")
+		var body struct {
+			Password *string
+			Disabled *bool
+			Role     *string
+			MaxNodes *int `json:"max_nodes"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if existing, err := store.GetUser(comm, user); err != nil || existing == nil {
+			http.Error(w, "unknown user", http.StatusNotFound)
+			return
+		}
+		if body.Role != nil && *body.Role != "user" && *body.Role != "admin" {
+			http.Error(w, "bad role", http.StatusBadRequest)
+			return
+		}
+		if body.MaxNodes != nil && (*body.MaxNodes < 0 || *body.MaxNodes > 10000) {
+			http.Error(w, "bad max_nodes (0-10000)", http.StatusBadRequest)
+			return
+		}
+		if body.Role != nil || body.MaxNodes != nil {
+			if err := store.UpdateUser(comm, user, body.Role, body.MaxNodes); err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+		}
+		if body.Password != nil {
+			if len(*body.Password) < 8 {
+				http.Error(w, "password too short (min 8)", http.StatusBadRequest)
+				return
+			}
+			hash, err := hashPassword(*body.Password, 1<<15)
+			if err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+			if err := store.SetPassword(comm, user, hash); err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+		}
+		if body.Disabled != nil {
+			if err := store.SetDisabled(comm, user, *body.Disabled); err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}
+}
+
+func handleAdminUserDel(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm, user := req.PathValue("comm"), req.PathValue("user")
+		if existing, err := store.GetUser(comm, user); err != nil || existing == nil {
+			http.Error(w, "unknown user", http.StatusNotFound)
+			return
+		}
+		if err := store.DeleteUser(comm, user); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}
+}
+
+// --- federation peers: POST/DELETE /admin/api/federation/peers (oneqadmin.py's h_peer_add/h_peer_del) ---
+
+func handleAdminPeerAdd(fpm *fedPeerManager) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		var body struct{ URL string }
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.URL == "" {
+			http.Error(w, "url is required", http.StatusBadRequest)
+			return
+		}
+		fpm.AddPeer(body.URL, false)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(federationStatus(fpm))
+	}
+}
+
+func handleAdminPeerDel(fpm *fedPeerManager) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		fpm.RemovePeer(req.URL.Query().Get("url"))
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(federationStatus(fpm))
+	}
+}
+
+func federationStatus(fpm *fedPeerManager) map[string]any {
+	peers := []map[string]any{}
+	for _, p := range fpm.List() {
+		source := "admin page"
+		if p.FromConfig {
+			source = "config"
+		}
+		peers = append(peers, map[string]any{"url": p.URL, "source": source})
+	}
+	return map[string]any{"peers": peers}
+}
+
+// handleAdminComm mirrors oneqadmin.py's h_comm: one community's users and nodes, for the admin page.
+func handleAdminComm(store *Store, reg *registry) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm := req.PathValue("comm")
+		c, err := store.GetCommunity(comm)
+		if err != nil || c == nil {
+			http.Error(w, "unknown community", http.StatusNotFound)
+			return
+		}
+		users, err := store.ListUsers(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		usersOut := make([]map[string]any, 0, len(users))
+		for _, u := range users {
+			usersOut = append(usersOut, map[string]any{
+				"user": u.User, "role": u.Role, "disabled": u.Disabled, "max_nodes": u.MaxNodes, "nodes": u.NumNodes,
+			})
+		}
+		nodes, err := store.ListNodes(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		nodesOut := make([]map[string]any, 0, len(nodes))
+		for id, r := range nodes {
+			nodesOut = append(nodesOut, map[string]any{
+				"id": id, "name": r.Name, "ip": r.IP, "mac": r.MAC, "owner": r.Owner,
+				"online": reg.get(comm+"/"+id) != nil, "offer": r.Offer, "exit_node": r.ExitNode,
+			})
+		}
+		routes, err := store.ListRoutes(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"name": comm, "subnet": c.Subnet, "mtu": c.MTU, "max_nodes": c.MaxNodes,
+			"users": usersOut, "nodes": nodesOut, "routes": routesJSON(routes),
+		})
 	}
 }
 

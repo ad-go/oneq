@@ -83,7 +83,9 @@ func TestNodeRegistryRoundTrip(t *testing.T) {
 	if err := s.EnsureCommunity("oneq", "10.10.0.0/24", 1220, 253); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpsertNode("oneq", "aabbccdd00112233aabbccdd00112233", "cHVi", "alice-laptop", "10.10.0.5", "02:00:00:00:00:01", "alice"); err != nil {
+	if err := s.UpsertNode("oneq", "aabbccdd00112233aabbccdd00112233", &NodeRecord{
+		Pub: "cHVi", Name: "alice-laptop", IP: "10.10.0.5", MAC: "02:00:00:00:00:01", Owner: "alice",
+	}); err != nil {
 		t.Fatal(err)
 	}
 

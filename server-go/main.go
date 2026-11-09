@@ -3,9 +3,13 @@
 // byte-identical to meshdb.py), login/bearer-token auth (wire-compatible with meshdb.py's
 // make_token/parse_token/hash_password), TOTP (wire-compatible with oneqtotp.py), rate limiting
 // (ports rendezvous_server.Bucket and oneqrelay.LoginGuard), federation between relay instances
-// (oneqrelay.py's fed_link/verify_fed), STUN (oneqnat.py's StunServer, RFC 5389+5780), and a minimal
-// admin page (oneqadmin.py's token scheme, not its full community/user CRUD or federation-peer UI).
-// See each file's header for exactly what it covers and what's still a known gap.
+// including runtime peer add/remove from the admin page (oneqrelay.py's fed_link/verify_fed,
+// fed.go's fedPeerManager), STUN (oneqnat.py's StunServer, RFC 5389+5780), routes/relay-delegation/
+// exit-node (routes.go), proof of possession (pop.go), and an admin page with community/user CRUD
+// (admin.go) alongside the public /v1/... API's own routes/relay/exit-node endpoints (community-
+// token authenticated, requireCommAdmin — see auth.go). See each file's header for exactly what it
+// covers and what's still a known gap (NAT reachability probing, update checking, the admin page's
+// own HTML forms for routes/relay/exit-node, federation routing instead of flooding).
 package main
 
 import (
@@ -16,7 +20,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -153,6 +156,7 @@ func main() {
 	stunPort := flag.Int("stun-port", 0, "UDP port for the STUN service (0 = disabled); uses stunPort, stunPort+1 (alt), stunPort+2 (change)")
 	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled)")
 	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional)")
+	requirePoP := flag.Bool("require-pop", false, "every node registration must prove possession of its private key (pop.go)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -200,6 +204,8 @@ func main() {
 		log.Printf("seeded user %s/%s (role %s)", p[0], p[1], p[3])
 	}
 
+	popSecret := popServerKey(secret) // same shared secret as tokens/federation/admin — see pop.go's header
+
 	fl := newFedLinks()
 	reg := newRegistry()
 	guard := newLoginGuard()
@@ -207,10 +213,20 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/login", rateLimited(rl, handleLogin(auth, guard)))
 	mux.HandleFunc("/v1/relay", handleRelay(reg, fl, auth))
-	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(store))))
-	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg))))
+	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(store, popSecret, *requirePoP))))
+	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg, *origin))))
 	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(store))))
+	mux.HandleFunc("POST /v1/c/{comm}/nodes/{nid}/challenge", rateLimited(rl, requireAuth(auth, handleChallenge(popSecret))))
 	mux.HandleFunc("GET /v1/c/{comm}", rateLimited(rl, requireAuth(auth, handleComm(store))))
+
+	mux.HandleFunc("GET /v1/c/{comm}/routes", rateLimited(rl, requireAuth(auth, handleListRoutes(store))))
+	mux.HandleFunc("PUT /v1/c/{comm}/routes/{net}", rateLimited(rl, requireCommAdmin(auth, handlePutRoute(store))))
+	mux.HandleFunc("DELETE /v1/c/{comm}/routes/{net}", rateLimited(rl, requireCommAdmin(auth, handleDelRoute(store))))
+	mux.HandleFunc("GET /v1/c/{comm}/relays", rateLimited(rl, requireAuth(auth, handleListRelays(store, reg))))
+	mux.HandleFunc("PUT /v1/c/{comm}/relays/{nid}", rateLimited(rl, requireCommAdmin(auth, handlePutRelay(store))))
+	mux.HandleFunc("DELETE /v1/c/{comm}/relays/{nid}", rateLimited(rl, requireCommAdmin(auth, handleDelRelay(store))))
+	mux.HandleFunc("PUT /v1/c/{comm}/exit-node/{nid}", rateLimited(rl, requireCommAdmin(auth, handlePutExitNode(store))))
+	mux.HandleFunc("DELETE /v1/c/{comm}/exit-node/{nid}", rateLimited(rl, requireCommAdmin(auth, handleDelExitNode(store))))
 
 	if *stunPort != 0 {
 		stun, err := startStunServer("0.0.0.0", *stunPort, *stunPort+1, *stunPort+2)
@@ -221,33 +237,34 @@ func main() {
 		log.Printf("STUN listening on UDP %d (alt %d, change %d)", *stunPort, *stunPort+1, *stunPort+2)
 	}
 
+	var fpm *fedPeerManager
+	if *origin != "" {
+		mux.HandleFunc("/fed/v1/relay", handleFedAccept(*origin, secret, fl, reg))
+		fpm = newFedPeerManager(*origin, secret, fl, reg)
+		for _, peer := range fedPeers {
+			fpm.AddPeer(peer, true)
+		}
+	}
+
 	if *adminPassword != "" {
 		acfg := &adminConfig{password: *adminPassword, totpSecret: *adminTotp, secret: secret}
 		mux.HandleFunc("GET /admin/", handleAdminPage())
 		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
 		mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
 		mux.HandleFunc("GET /admin/api/overview", requireAdmin(acfg, handleAdminOverview(store, reg)))
+		mux.HandleFunc("GET /admin/api/c/{comm}", requireAdmin(acfg, handleAdminComm(store, reg)))
+		mux.HandleFunc("POST /admin/api/communities", requireAdmin(acfg, handleAdminCommAdd(store)))
+		mux.HandleFunc("PUT /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommEdit(store)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommDel(store)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/users", requireAdmin(acfg, handleAdminUserAdd(store)))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserEdit(store)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserDel(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(store)))
-		log.Printf("admin page enabled at /admin/ (TOTP %v)", *adminTotp != "")
-	}
-
-	if *origin != "" {
-		mux.HandleFunc("/fed/v1/relay", handleFedAccept(*origin, secret, fl, reg))
-		for _, peer := range fedPeers {
-			peer := peer
-			go func() {
-				backoff := time.Second
-				for {
-					if err := dialFed(peer, *origin, secret, fl, reg); err != nil {
-						log.Printf("federation dial %s: %v", peer, err)
-					}
-					time.Sleep(backoff)
-					if backoff < 15*time.Second {
-						backoff *= 2
-					}
-				}
-			}()
+		if fpm != nil {
+			mux.HandleFunc("POST /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerAdd(fpm)))
+			mux.HandleFunc("DELETE /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerDel(fpm)))
 		}
+		log.Printf("admin page enabled at /admin/ (TOTP %v)", *adminTotp != "")
 	}
 
 	log.Printf("oneqrelay-go prototype listening on %s origin=%q fed-peers=%v (relay + node registry + auth + federation, see file header for scope)",

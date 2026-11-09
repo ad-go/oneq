@@ -8,8 +8,9 @@ project's main release (currently 0.0.3 for the Rust client and Python server) �
 See also `node/` in this same directory: a companion Go reimplementation of the mesh *node*
 protocol (`server/meshproto.py`), proven to interoperate with the real Python handshake/transport
 code and tested with a real TUN interface and a real `ping` between two instances — its own
-`node/README.md` has the details. The two are independent prototypes; the relay here doesn't yet
-serve the node, and the node doesn't yet register with this relay.
+`node/README.md` has the details. Since 2026-11-09 the two are no longer independent: the node can
+register with and mesh through this relay (`node/relayclient.go`/`node/mesh.go`), proven live with
+a real multi-node mesh (see `node/README.md`'s "Real TUN, real ping" section).
 
 ## Why
 
@@ -38,8 +39,11 @@ to the real Python function and vice versa. See each file's header comment and i
 | `totp.go` | `oneqtotp.py` (RFC 6238) | code and `otpauth://` URI byte-identical |
 | `ratelimit.go` | `rendezvous_server.Bucket`, `oneqrelay.LoginGuard` | live lock-out after 5 failed logins |
 | `stun.go` | `oneqnat.StunServer` (RFC 5389 + 5780 change-port) | live UDP client round trip, both directions vs `oneqnat.py` |
-| `admin.go` | `oneqadmin.py`'s token scheme + a minimal overview/delete page | token parsed by the real `oneqadmin.py`; page tested in a real browser |
-| `store.go` | `meshdb.Store` (SQLite + WAL): communities, users, nodes, and the federation secret | live restart test: user, node and federation secret all survive a process restart; federation secret confirmed absent (encrypted) from the raw `.db` file on disk |
+| `admin.go` | `oneqadmin.py`'s token scheme, overview/delete page, and community/user CRUD | token parsed by the real `oneqadmin.py`; CRUD verified live (create/edit/get/delete a community, add/disable/delete a user, login correctly rejected once disabled) |
+| `store.go` | `meshdb.Store` (SQLite + WAL): communities, users, nodes, routes, relay grants, and the federation secret | live restart test: user, node and federation secret all survive a process restart; federation secret confirmed absent (encrypted) from the raw `.db` file on disk |
+| `routes.go` | `meshdb.set_route`/`del_route`/`routes`, `grant_relay`/`revoke_relay`, `set_exit_node` — the public `/v1/c/{comm}/routes`\|`relays`\|`exit-node` API | live: route add/list/appears in the node list/delete; a node marked `offer`+open NAT granted a relay role, listed, revoked; a node marked and unmarked as an exit node |
+| `pop.go` | `oneqpop.py` (proof of possession) — challenge issuance and proof verification | **cross-language round trip, both directions**: a Go-issued challenge answered by the real `oneqpop.answer()`, accepted by Go's `VerifyPoP`; a proof Go helped produce accepted by the real `oneqpop.verify()` — see `pop_test.go`'s `TestPoPInteropWithPython` |
+| `fed.go`'s `fedPeerManager` | `oneqadmin.py`'s `h_peer_add`/`h_peer_del` — runtime federation peer management | live: admin API adds a peer, a federation link comes up on both relays; admin API removes it, the link drops and does not reconnect |
 
 `store.go` fixed a real bug along the way: before persistence, the federation secret was random
 per process, so **every restart silently broke every federation link and invalidated every live
@@ -47,21 +51,34 @@ token** — nothing surfaced that as an error, things just stopped authenticatin
 once and persisted (AES-256-GCM, a local master key file) — see `store.go`'s header and
 `TestFederationSecretPersistsAcrossRestart` / `TestFederationSecretEncryptedAtRest`.
 
+Node registration (`nodes.go`'s `joinNode`) now also enforces ownership (an existing node id can
+only be updated by the account that registered it, or a community admin), the public-key-mismatch
+check, the PoP lock once a node has proven possession once, community capacity, and the owning
+account's node quota — all matching `meshdb.join_node`, verified live by the 3-node mesh test
+continuing to register correctly under these new checks (see `node/README.md`).
+
 ## What's not implemented
 
-- Community/user CRUD from the admin page (create/edit/delete communities and accounts, max_nodes
-  quotas enforcement) — only node delete; `EnsureCommunity`/`AddUser` exist in `store.go` but aren't
-  wired to admin HTTP routes yet.
-- Federation peer management from the admin page; update-checking UI.
-- Routes, exit-node marking, relay delegation (`relay-grant`/`relay-revoke`).
-- NAT reachability probing (`StunServer.probe`) — only the server side that answers node requests.
+- The admin page's own HTML has no forms yet for the community/user CRUD, routes, relay-delegation
+  or exit-node APIs above — they're reachable (and were verified) over HTTP, just not clickable in
+  `adminHTML` (`admin.go`), which still only renders the node overview/delete table.
+- Update-checking UI (and the update-check feature itself — GitHub release polling, SHA-256
+  download verification — isn't ported to Go at all; see `CLAUDE.md` for where that lives in Python/
+  Rust/Flutter).
+- NAT reachability probing (`StunServer.probe`) — only the server side that answers node requests;
+  nothing calls out to test whether a node is actually reachable from outside.
 - Federation here floods every link instead of routing to the one relay a node is actually attached
   to (the Python relay reads that from the shared SQLite registry all relays write to; this
   prototype's SQLite database is per-instance, not shared/replicated between federated relays like
   Python's) — correct and loop-safe, just more traffic between relays than the original. See
   `fed.go`'s header for the detail.
-- Proof-of-possession (`oneqpop.py`) — nothing checks that a node registering actually holds the
-  private key behind the public key it claims.
+- Route validation's "reserved networks cannot be routed" check (`routes.go`'s `isUnroutableIPv4`)
+  approximates Python's `ipaddress`-based one (loopback/multicast/link-local/unspecified/Class E);
+  it isn't byte-for-byte the same special-purpose-range list.
+- Presence/NAT info is simplified to a bare `nat_type` string column on the node row, set by
+  whatever the last `PUT .../nodes/{nid}` body said; the real registry keeps it in a separate,
+  TTL-expiring presence record alongside endpoints (used for rendezvous) this prototype doesn't
+  track at all (the Go node doesn't do NAT traversal yet either — see `node/README.md`).
 
 ## Build
 
@@ -93,6 +110,17 @@ GOOS=linux   GOARCH=amd64 go build -o oneqrelay-go-linux .   # or darwin/amd64, 
 - `-secret-hex <64 hex chars>`: override the persisted federation secret with an explicit shared
   value (useful to force two independently-initialized instances onto the same secret); omit it to
   use the one in the database, generated once and stable across restarts.
+- `-require-pop`: every node registration (`PUT /v1/c/{comm}/nodes/{nid}`) must include a valid
+  proof of possession (`pop.go`; get a challenge first from `POST .../nodes/{nid}/challenge`).
+  Default off, matching `oneqrelay.py`'s own default.
+- With `-admin-password`, the admin page can also manage communities/users
+  (`POST/PUT/DELETE /admin/api/communities`\|`/c/{comm}`\|`/c/{comm}/users[/{user}]`) and, with
+  `-origin`, federation peers at runtime (`POST/DELETE /admin/api/federation/peers`) — see the table
+  above; none of this has a form in the HTML page yet, so it's curl/API-only for now.
+- Routes, relay delegation and exit-node marking are managed through the public
+  `/v1/c/{comm}/routes`\|`relays`\|`exit-node/{nid}` endpoints (bearer token for that community,
+  and the token's account must have role `admin` for anything but reading) — not through the admin
+  page, matching `oneqrelay.py`.
 
 ## Test
 

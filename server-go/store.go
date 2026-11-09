@@ -25,6 +25,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// Schema changes in this prototype are not migrated (no ALTER TABLE on upgrade) — a database file
+// from before 2026-11-09's admin/routes/relay-delegation/PoP work needs to be deleted and recreated
+// to pick up the new columns/tables below. Acceptable here since nothing has deployed this beyond
+// WSL test runs; a real deployment would need real migrations.
 const schema = `
 CREATE TABLE IF NOT EXISTS communities (
 	name TEXT PRIMARY KEY,
@@ -49,7 +53,28 @@ CREATE TABLE IF NOT EXISTS nodes (
 	name TEXT NOT NULL DEFAULT '',
 	ip TEXT NOT NULL,
 	mac TEXT NOT NULL,
-	owner TEXT NOT NULL,
+	owner TEXT NOT NULL DEFAULT '',
+	offer INTEGER NOT NULL DEFAULT 0,
+	nat_type TEXT NOT NULL DEFAULT '',
+	exit_node INTEGER NOT NULL DEFAULT 0,
+	exit_node_by TEXT NOT NULL DEFAULT '',
+	pop INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (comm, id)
+);
+CREATE TABLE IF NOT EXISTS routes (
+	comm TEXT NOT NULL,
+	cidr TEXT NOT NULL,
+	via TEXT NOT NULL,
+	by TEXT NOT NULL DEFAULT '',
+	prio INTEGER NOT NULL DEFAULT 100,
+	PRIMARY KEY (comm, cidr, via)
+);
+CREATE TABLE IF NOT EXISTS relay_grants (
+	comm TEXT NOT NULL,
+	id TEXT NOT NULL,
+	by TEXT NOT NULL DEFAULT '',
+	max_kbps INTEGER NOT NULL,
+	exp INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (comm, id)
 );
 CREATE TABLE IF NOT EXISTS meta (
@@ -169,11 +194,18 @@ func (s *Store) FederationSecret() ([]byte, error) {
 	return secret, nil
 }
 
-// --- communities ---
+// --- communities: create_community/update_community/delete_community (meshdb.py) ---
 
 func (s *Store) EnsureCommunity(name, subnet string, mtu, maxNodes int) error {
 	_, err := s.db.Exec(`INSERT INTO communities (name, subnet, mtu, max_nodes) VALUES (?, ?, ?, ?)
 		ON CONFLICT(name) DO NOTHING`, name, subnet, mtu, maxNodes)
+	return err
+}
+
+// CreateCommunity mirrors create_community: fails (regErr 409, checked by the caller) if the name
+// is already taken — EnsureCommunity above is silent-if-exists, used only at relay startup.
+func (s *Store) CreateCommunity(name, subnet string, mtu, maxNodes int) error {
+	_, err := s.db.Exec("INSERT INTO communities (name, subnet, mtu, max_nodes) VALUES (?, ?, ?, ?)", name, subnet, mtu, maxNodes)
 	return err
 }
 
@@ -184,10 +216,24 @@ func (s *Store) Community(name string) (subnet string, mtu int, ok bool) {
 
 type CommunityRecord struct {
 	Name, Subnet string
+	MTU, MaxNodes int
+}
+
+func (s *Store) GetCommunity(name string) (*CommunityRecord, error) {
+	var c CommunityRecord
+	c.Name = name
+	err := s.db.QueryRow("SELECT subnet, mtu, max_nodes FROM communities WHERE name = ?", name).Scan(&c.Subnet, &c.MTU, &c.MaxNodes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 func (s *Store) ListCommunities() ([]CommunityRecord, error) {
-	rows, err := s.db.Query("SELECT name, subnet FROM communities")
+	rows, err := s.db.Query("SELECT name, subnet, mtu, max_nodes FROM communities")
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +241,7 @@ func (s *Store) ListCommunities() ([]CommunityRecord, error) {
 	var out []CommunityRecord
 	for rows.Next() {
 		var c CommunityRecord
-		if err := rows.Scan(&c.Name, &c.Subnet); err != nil {
+		if err := rows.Scan(&c.Name, &c.Subnet, &c.MTU, &c.MaxNodes); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -203,7 +249,40 @@ func (s *Store) ListCommunities() ([]CommunityRecord, error) {
 	return out, rows.Err()
 }
 
-// --- users ---
+// UpdateCommunity mirrors update_community: nil fields are left unchanged.
+func (s *Store) UpdateCommunity(name string, mtu, maxNodes *int) error {
+	if mtu != nil {
+		if _, err := s.db.Exec("UPDATE communities SET mtu = ? WHERE name = ?", *mtu, name); err != nil {
+			return err
+		}
+	}
+	if maxNodes != nil {
+		if _, err := s.db.Exec("UPDATE communities SET max_nodes = ? WHERE name = ?", *maxNodes, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteCommunity mirrors delete_community: cascades to its users, nodes, routes and relay grants.
+func (s *Store) DeleteCommunity(name string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, t := range []string{"users", "nodes", "routes", "relay_grants"} {
+		if _, err := tx.Exec("DELETE FROM "+t+" WHERE comm = ?", name); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM communities WHERE name = ?", name); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// --- users: add_user/update_user/set_password/set_disabled/delete_user/users (meshdb.py) ---
 
 func (s *Store) AddUser(comm, user, passwordHash, role string, maxNodes int) error {
 	_, err := s.db.Exec(`INSERT INTO users (comm, user, hash, role, max_nodes) VALUES (?, ?, ?, ?, ?)
@@ -212,12 +291,20 @@ func (s *Store) AddUser(comm, user, passwordHash, role string, maxNodes int) err
 	return err
 }
 
+// CreateUser mirrors add_user: fails (regErr 409, checked by the caller) if the account exists —
+// AddUser above is upsert, used only for -seed-user at relay startup.
+func (s *Store) CreateUser(comm, user, passwordHash, role string, maxNodes int) error {
+	_, err := s.db.Exec("INSERT INTO users (comm, user, hash, role, max_nodes) VALUES (?, ?, ?, ?, ?)",
+		comm, user, passwordHash, role, maxNodes)
+	return err
+}
+
 type UserRecord struct {
-	Hash               string
-	Role               string
-	TokGen             int
-	Disabled           bool
-	MaxNodes           int
+	Hash     string
+	Role     string
+	TokGen   int
+	Disabled bool
+	MaxNodes int
 }
 
 func (s *Store) GetUser(comm, user string) (*UserRecord, error) {
@@ -235,34 +322,100 @@ func (s *Store) GetUser(comm, user string) (*UserRecord, error) {
 	return &r, nil
 }
 
-// --- nodes ---
+type UserSummary struct {
+	User               string
+	Role               string
+	Disabled           bool
+	MaxNodes, NumNodes int
+}
 
-func (s *Store) UpsertNode(comm, id, pub, name, ip, mac, owner string) error {
-	_, err := s.db.Exec(`INSERT INTO nodes (comm, id, pub, name, ip, mac, owner) VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(comm, id) DO UPDATE SET name = excluded.name`,
-		comm, id, pub, name, ip, mac, owner)
+// ListUsers mirrors Registry.users: every account of a community, with its node count, no hashes.
+func (s *Store) ListUsers(comm string) ([]UserSummary, error) {
+	rows, err := s.db.Query(`SELECT u.user, u.role, u.disabled, u.max_nodes,
+		(SELECT COUNT(*) FROM nodes n WHERE n.comm = u.comm AND n.owner = u.user)
+		FROM users u WHERE u.comm = ?`, comm)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UserSummary
+	for rows.Next() {
+		var u UserSummary
+		var disabled int
+		if err := rows.Scan(&u.User, &u.Role, &disabled, &u.MaxNodes, &u.NumNodes); err != nil {
+			return nil, err
+		}
+		u.Disabled = disabled != 0
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// UpdateUser mirrors update_user: nil fields are left unchanged; a role change bumps tokgen (so
+// tokens already issued, which carry the old role, stop being accepted — see auth.go's authenticate).
+func (s *Store) UpdateUser(comm, user string, role *string, maxNodes *int) error {
+	if role != nil {
+		if _, err := s.db.Exec("UPDATE users SET role = ?, tokgen = tokgen + 1 WHERE comm = ? AND user = ? AND role != ?",
+			*role, comm, user, *role); err != nil {
+			return err
+		}
+	}
+	if maxNodes != nil {
+		if _, err := s.db.Exec("UPDATE users SET max_nodes = ? WHERE comm = ? AND user = ?", *maxNodes, comm, user); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetPassword mirrors set_password: also bumps tokgen, revoking every token issued under the old password.
+func (s *Store) SetPassword(comm, user, passwordHash string) error {
+	_, err := s.db.Exec("UPDATE users SET hash = ?, tokgen = tokgen + 1 WHERE comm = ? AND user = ?", passwordHash, comm, user)
 	return err
 }
 
+func (s *Store) SetDisabled(comm, user string, disabled bool) error {
+	_, err := s.db.Exec("UPDATE users SET disabled = ?, tokgen = tokgen + 1 WHERE comm = ? AND user = ?", disabled, comm, user)
+	return err
+}
+
+func (s *Store) DeleteUser(comm, user string) error {
+	_, err := s.db.Exec("DELETE FROM users WHERE comm = ? AND user = ?", comm, user)
+	return err
+}
+
+// --- nodes: join_node/delete_node/members (meshdb.py) ---
+
 type NodeRecord struct {
-	Pub, Name, IP, MAC, Owner string
+	Pub, Name, IP, MAC, Owner, NatType, ExitNodeBy string
+	Offer, ExitNode, PoP                           bool
+}
+
+func (s *Store) UpsertNode(comm, id string, r *NodeRecord) error {
+	_, err := s.db.Exec(`INSERT INTO nodes (comm, id, pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(comm, id) DO UPDATE SET name = excluded.name, offer = excluded.offer, nat_type = excluded.nat_type, pop = excluded.pop`,
+		comm, id, r.Pub, r.Name, r.IP, r.MAC, r.Owner, r.Offer, r.NatType, r.ExitNode, r.ExitNodeBy, r.PoP)
+	return err
 }
 
 func (s *Store) GetNode(comm, id string) (*NodeRecord, error) {
 	var r NodeRecord
-	err := s.db.QueryRow("SELECT pub, name, ip, mac, owner FROM nodes WHERE comm = ? AND id = ?", comm, id).
-		Scan(&r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner)
+	var offer, exitNode, pop int
+	err := s.db.QueryRow("SELECT pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop FROM nodes WHERE comm = ? AND id = ?",
+		comm, id).Scan(&r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	r.Offer, r.ExitNode, r.PoP = offer != 0, exitNode != 0, pop != 0
 	return &r, nil
 }
 
 func (s *Store) ListNodes(comm string) (map[string]*NodeRecord, error) {
-	rows, err := s.db.Query("SELECT id, pub, name, ip, mac, owner FROM nodes WHERE comm = ?", comm)
+	rows, err := s.db.Query("SELECT id, pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop FROM nodes WHERE comm = ?", comm)
 	if err != nil {
 		return nil, err
 	}
@@ -270,18 +423,47 @@ func (s *Store) ListNodes(comm string) (map[string]*NodeRecord, error) {
 	out := map[string]*NodeRecord{}
 	for rows.Next() {
 		var id string
+		var offer, exitNode, pop int
 		r := &NodeRecord{}
-		if err := rows.Scan(&id, &r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner); err != nil {
+		if err := rows.Scan(&id, &r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop); err != nil {
 			return nil, err
 		}
+		r.Offer, r.ExitNode, r.PoP = offer != 0, exitNode != 0, pop != 0
 		out[id] = r
 	}
 	return out, rows.Err()
 }
 
+func (s *Store) CountNodes(comm string) (int, error) {
+	var n int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM nodes WHERE comm = ?", comm).Scan(&n)
+	return n, err
+}
+
+func (s *Store) CountNodesByOwner(comm, owner string) (int, error) {
+	var n int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM nodes WHERE comm = ? AND owner = ?", comm, owner).Scan(&n)
+	return n, err
+}
+
+// DeleteNode mirrors delete_node: also drops any route whose gateway is this node, same as
+// meshdb.py (a route through a node that is gone points nowhere).
 func (s *Store) DeleteNode(comm, id string) error {
-	_, err := s.db.Exec("DELETE FROM nodes WHERE comm = ? AND id = ?", comm, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM nodes WHERE comm = ? AND id = ?", comm, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM routes WHERE comm = ? AND via = ?", comm, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM relay_grants WHERE comm = ? AND id = ?", comm, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UsedIPsAndMACs(comm string) (ips, macs map[string]bool, err error) {
@@ -299,4 +481,154 @@ func (s *Store) UsedIPsAndMACs(comm string) (ips, macs map[string]bool, err erro
 		ips[ip], macs[mac] = true, true
 	}
 	return ips, macs, rows.Err()
+}
+
+func (s *Store) SetExitNode(comm, id string, enabled bool, by string) error {
+	setBy := by
+	if !enabled {
+		setBy = ""
+	}
+	_, err := s.db.Exec("UPDATE nodes SET exit_node = ?, exit_node_by = ? WHERE comm = ? AND id = ?", enabled, setBy, comm, id)
+	return err
+}
+
+// --- routes through a gateway node: set_route/del_route/routes (meshdb.py). Unlike meshdb.py this
+// has no "legacy one-gateway-per-network" key shape to stay compatible with — this store is new. ---
+
+type RouteRecord struct {
+	CIDR, Via, By string
+	Prio          int
+}
+
+// SetRoute mirrors set_route, minus the legacy-key migration (nothing to migrate from here).
+func (s *Store) SetRoute(comm, cidr, via, by string, prio int) error {
+	_, err := s.db.Exec(`INSERT INTO routes (comm, cidr, via, by, prio) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(comm, cidr, via) DO UPDATE SET prio = excluded.prio, by = excluded.by`, comm, cidr, via, by, prio)
+	return err
+}
+
+func (s *Store) DelRoute(comm, cidr string, via string) (int64, error) {
+	var res sql.Result
+	var err error
+	if via == "" {
+		res, err = s.db.Exec("DELETE FROM routes WHERE comm = ? AND cidr = ?", comm, cidr)
+	} else {
+		res, err = s.db.Exec("DELETE FROM routes WHERE comm = ? AND cidr = ? AND via = ?", comm, cidr, via)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (s *Store) CountRoutes(comm, cidr string) (int, error) {
+	var n int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM routes WHERE comm = ? AND cidr = ?", comm, cidr).Scan(&n)
+	return n, err
+}
+
+func (s *Store) CountAllRoutes(comm string) (int, error) {
+	var n int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM routes WHERE comm = ?", comm).Scan(&n)
+	return n, err
+}
+
+// RouteGateways returns the via-node-ids already routing cidr, used to enforce ROUTE_MAX_GATEWAYS.
+func (s *Store) RouteGateways(comm, cidr string) ([]string, error) {
+	rows, err := s.db.Query("SELECT via FROM routes WHERE comm = ? AND cidr = ?", comm, cidr)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// ListRoutes mirrors Registry.routes: only routes whose gateway node still exists and whose owner
+// is still a live (non-disabled) account, sorted by network, then priority.
+func (s *Store) ListRoutes(comm string) ([]RouteRecord, error) {
+	rows, err := s.db.Query(`SELECT r.cidr, r.via, r.by, r.prio FROM routes r
+		JOIN nodes n ON n.comm = r.comm AND n.id = r.via
+		JOIN users u ON u.comm = n.comm AND u.user = n.owner
+		WHERE r.comm = ? AND u.disabled = 0
+		ORDER BY r.cidr, r.prio, r.via`, comm)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RouteRecord
+	for rows.Next() {
+		var r RouteRecord
+		if err := rows.Scan(&r.CIDR, &r.Via, &r.By, &r.Prio); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// --- delegated relay nodes: grant_relay/revoke_relay/relay_grants (meshdb.py) ---
+
+type RelayGrant struct {
+	By       string
+	MaxKbps  int
+	ExpMs    int64 // 0 = no expiry
+}
+
+func (s *Store) GrantRelay(comm, id, by string, maxKbps int, expMs int64) error {
+	_, err := s.db.Exec(`INSERT INTO relay_grants (comm, id, by, max_kbps, exp) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(comm, id) DO UPDATE SET by = excluded.by, max_kbps = excluded.max_kbps, exp = excluded.exp`,
+		comm, id, by, maxKbps, expMs)
+	return err
+}
+
+func (s *Store) RevokeRelay(comm, id string) (bool, error) {
+	res, err := s.db.Exec("DELETE FROM relay_grants WHERE comm = ? AND id = ?", comm, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// RelayGrant returns the grant for one node if present and not expired (nowMs).
+func (s *Store) RelayGrant(comm, id string, nowMs int64) (*RelayGrant, error) {
+	var g RelayGrant
+	err := s.db.QueryRow("SELECT by, max_kbps, exp FROM relay_grants WHERE comm = ? AND id = ?", comm, id).Scan(&g.By, &g.MaxKbps, &g.ExpMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if g.ExpMs != 0 && g.ExpMs <= nowMs {
+		return nil, nil
+	}
+	return &g, nil
+}
+
+// RelayGrants mirrors relay_grants: node id -> grant, for every grant in force (not expired).
+func (s *Store) RelayGrants(comm string, nowMs int64) (map[string]*RelayGrant, error) {
+	rows, err := s.db.Query("SELECT id, by, max_kbps, exp FROM relay_grants WHERE comm = ? AND (exp = 0 OR exp > ?)", comm, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*RelayGrant{}
+	for rows.Next() {
+		var id string
+		g := &RelayGrant{}
+		if err := rows.Scan(&id, &g.By, &g.MaxKbps, &g.ExpMs); err != nil {
+			return nil, err
+		}
+		out[id] = g
+	}
+	return out, rows.Err()
 }
