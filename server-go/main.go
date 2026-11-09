@@ -9,7 +9,6 @@
 package main
 
 import (
-	cryptorand "crypto/rand"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -131,7 +130,10 @@ func handleRelay(reg *registry, fl *fedLinks) http.HandlerFunc {
 func main() {
 	addr := flag.String("addr", ":8088", "listen address")
 	origin := flag.String("origin", "", "this relay's federation name, e.g. x (required to accept/dial federation links)")
-	secretHex := flag.String("secret-hex", "", "64 hex chars shared with federation peers (random, unfederated, if omitted)")
+	secretHex := flag.String("secret-hex", "", "64 hex chars shared with federation peers (overrides the persisted one in the database — use the same value on every federated instance)")
+	dbPath := flag.String("db", "oneqrelay.db", "SQLite database file (created if missing)")
+	masterKeyFile := flag.String("master-key-file", "master.key", "AES-256 key (base64, 0600) that encrypts sensitive values at rest, e.g. the federation secret; generated on first run")
+	community := flag.String("community", "oneq/10.10.0.0/24", "comm/subnet to ensure exists at startup, e.g. oneq/10.10.0.0/24")
 	seedUser := flag.String("seed-user", "", "comm/user/password/role to create at startup for testing, e.g. oneq/admin/test123/admin")
 	stunPort := flag.Int("stun-port", 0, "UDP port for the STUN service (0 = disabled); uses stunPort, stunPort+1 (alt), stunPort+2 (change)")
 	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled)")
@@ -145,41 +147,55 @@ func main() {
 	fedPeers := flag.Args() // positional args: base URLs of peer relays to dial out to, e.g. http://127.0.0.1:8089
 	log.Printf("oneqrelay-go %s starting", Version)
 
+	store, err := OpenStore(*dbPath, *masterKeyFile)
+	if err != nil {
+		log.Fatalf("storage: %v", err)
+	}
+	defer store.Close()
+
+	commParts := strings.SplitN(*community, "/", 2)
+	if len(commParts) != 2 {
+		log.Fatal("-community must be comm/subnet, e.g. oneq/10.10.0.0/24")
+	}
+	if err := store.EnsureCommunity(commParts[0], commParts[1], 1220, 253); err != nil {
+		log.Fatalf("community: %v", err)
+	}
+
 	var secret []byte
 	if *secretHex != "" {
-		var err error
 		secret, err = hex.DecodeString(*secretHex)
 		if err != nil || len(secret) != 32 {
 			log.Fatal("-secret-hex must be 64 hex chars (32 bytes)")
 		}
 	} else {
-		secret = make([]byte, 32)
-		if _, err := cryptorand.Read(secret); err != nil {
-			log.Fatal(err)
+		secret, err = store.FederationSecret() // persisted (encrypted) in the database — stable across restarts
+		if err != nil {
+			log.Fatalf("federation secret: %v", err)
 		}
 	}
-	auth := newAuthStore(secret)
+	auth := newAuthStore(secret, store)
 	if *seedUser != "" {
 		p := strings.SplitN(*seedUser, "/", 4)
 		if len(p) != 4 {
 			log.Fatal("-seed-user must be comm/user/password/role")
 		}
-		auth.addUser(p[0], p[1], p[2], p[3])
+		if err := auth.addUser(p[0], p[1], p[2], p[3]); err != nil {
+			log.Fatalf("seed user: %v", err)
+		}
 		log.Printf("seeded user %s/%s (role %s)", p[0], p[1], p[3])
 	}
 
 	fl := newFedLinks()
 	reg := newRegistry()
-	ns := newNodeStore()
 	guard := newLoginGuard()
 	rl := newHTTPRateLimiter()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/login", rateLimited(rl, handleLogin(auth, guard)))
 	mux.HandleFunc("/v1/relay", handleRelay(reg, fl))
-	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(ns))))
-	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(ns, reg))))
-	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(ns))))
-	mux.HandleFunc("GET /v1/c/{comm}", rateLimited(rl, requireAuth(auth, handleComm(ns))))
+	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(store))))
+	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg))))
+	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(store))))
+	mux.HandleFunc("GET /v1/c/{comm}", rateLimited(rl, requireAuth(auth, handleComm(store))))
 
 	if *stunPort != 0 {
 		stun, err := startStunServer("0.0.0.0", *stunPort, *stunPort+1, *stunPort+2)
@@ -195,8 +211,8 @@ func main() {
 		mux.HandleFunc("GET /admin/", handleAdminPage())
 		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
 		mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
-		mux.HandleFunc("GET /admin/api/overview", requireAdmin(acfg, handleAdminOverview(ns, reg)))
-		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(ns)))
+		mux.HandleFunc("GET /admin/api/overview", requireAdmin(acfg, handleAdminOverview(store, reg)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(store)))
 		log.Printf("admin page enabled at /admin/ (TOTP %v)", *adminTotp != "")
 	}
 

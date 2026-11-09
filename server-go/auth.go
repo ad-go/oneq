@@ -1,8 +1,9 @@
 // Token and password format wire-compatible with meshdb.py (make_token/parse_token/hash_password/
 // check_password): a oneq login token or password hash created by the real Python relay verifies
-// here unchanged, and vice versa — see auth_test.go for a cross-language round trip. Scope: login +
-// bearer-token auth only; no TOTP second factor, no failed-login throttling (meshdb.guard), no
-// per-account node quotas tied to roles beyond what's checked here.
+// here unchanged, and vice versa — see auth_test.go for a cross-language round trip. Accounts are
+// persisted via Store (store.go, SQLite) since 2026-11-09. Scope: login + bearer-token auth only;
+// no TOTP second factor for community accounts (the separate admin login in admin.go has one), no
+// per-account node quota enforcement beyond what's checked here.
 package main
 
 import (
@@ -16,7 +17,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/scrypt"
@@ -106,35 +106,26 @@ func checkPassword(stored, password string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-type account struct {
-	Hash    string
-	Role    string // "user" or "admin"
-	TokGen  int
-	Disabled bool
-}
-
 type authStore struct {
-	mu     sync.Mutex
 	secret []byte
-	users  map[string]*account // "comm/user"
+	store  *Store
 }
 
-func newAuthStore(secret []byte) *authStore {
-	return &authStore{secret: secret, users: map[string]*account{}}
+func newAuthStore(secret []byte, store *Store) *authStore {
+	return &authStore{secret: secret, store: store}
 }
 
-func (a *authStore) addUser(comm, user, password, role string) {
-	h, _ := hashPassword(password, 1<<15) // SCRYPT_N = 2**15, same as meshdb.py
-	a.mu.Lock()
-	a.users[comm+"/"+user] = &account{Hash: h, Role: role}
-	a.mu.Unlock()
+func (a *authStore) addUser(comm, user, password, role string) error {
+	h, err := hashPassword(password, 1<<15) // SCRYPT_N = 2**15, same as meshdb.py
+	if err != nil {
+		return err
+	}
+	return a.store.AddUser(comm, user, h, role, 5) // max_nodes=5, meshdb.py's default
 }
 
 func (a *authStore) login(comm, user, password string) (string, bool) {
-	a.mu.Lock()
-	acc := a.users[comm+"/"+user]
-	a.mu.Unlock()
-	if acc == nil || acc.Disabled || !checkPassword(acc.Hash, password) {
+	acc, err := a.store.GetUser(comm, user)
+	if err != nil || acc == nil || acc.Disabled || !checkPassword(acc.Hash, password) {
 		return "", false
 	}
 	return makeToken(a.secret, comm, user, acc.Role, acc.TokGen, time.Now()), true
@@ -147,10 +138,8 @@ func (a *authStore) authenticate(token string) *claims {
 	if err != nil {
 		return nil
 	}
-	a.mu.Lock()
-	acc := a.users[d.C+"/"+d.U]
-	a.mu.Unlock()
-	if acc == nil || acc.Disabled || acc.TokGen != d.G {
+	acc, err := a.store.GetUser(d.C, d.U)
+	if err != nil || acc == nil || acc.Disabled || acc.TokGen != d.G {
 		return nil
 	}
 	return &claims{Comm: d.C, User: d.U, Role: acc.Role}

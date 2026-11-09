@@ -102,34 +102,41 @@ func requireAdmin(cfg *adminConfig, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func handleAdminOverview(ns *nodeStore, reg *registry) http.HandlerFunc {
+func handleAdminOverview(store *Store, reg *registry) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
-		ns.mu.Lock()
-		defer ns.mu.Unlock()
+		commList, err := store.ListCommunities()
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
 		comms := []map[string]any{}
-		for comm, c := range ns.comms {
+		for _, c := range commList {
+			nodeMap, err := store.ListNodes(c.Name)
+			if err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
 			nodes := []map[string]any{}
-			for id, r := range ns.nodes[comm] {
+			for id, r := range nodeMap {
 				nodes = append(nodes, map[string]any{
 					"id": id, "ip": r.IP, "mac": r.MAC, "name": r.Name,
-					"online": reg.get(comm+"/"+id) != nil,
+					"online": reg.get(c.Name+"/"+id) != nil,
 				})
 			}
-			comms = append(comms, map[string]any{"name": comm, "subnet": c.Subnet, "nodes": nodes})
+			comms = append(comms, map[string]any{"name": c.Name, "subnet": c.Subnet, "nodes": nodes})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"communities": comms})
 	}
 }
 
-func handleAdminDeleteNode(ns *nodeStore) http.HandlerFunc {
+func handleAdminDeleteNode(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")
-		ns.mu.Lock()
-		if ns.nodes[comm] != nil {
-			delete(ns.nodes[comm], nid)
+		if err := store.DeleteNode(comm, nid); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
 		}
-		ns.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

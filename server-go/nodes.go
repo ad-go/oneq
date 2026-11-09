@@ -1,9 +1,9 @@
 // Node registry HTTP API: PUT/GET/DELETE /v1/c/{comm}/nodes[/{nid}], GET /v1/c/{comm}.
 // Mirrors meshdb.py's join_node IP/MAC allocation exactly (same hash-based formulas, so a real
 // oneq node pointed at this prototype would get IPs allocated the same deterministic way) and
-// oneqrelay.py's h_put_node response shape. In-memory only (no persistence, no restart survival),
-// and skips: proof-of-possession, NAT info, relay delegation/offer, routes, per-user node quotas,
-// auth (claims()) — see main.go's file header for the full list of what's out of scope.
+// oneqrelay.py's h_put_node response shape. Backed by Store (store.go, SQLite) since 2026-11-09;
+// still skips: proof-of-possession, NAT info, relay delegation/offer, routes, per-user node quotas
+// enforcement, auth beyond the bearer token (claims()) — see main.go's file header for the rest.
 package main
 
 import (
@@ -14,34 +14,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
-
-type community struct {
-	Subnet string // CIDR, e.g. "10.10.0.0/24"
-	MTU    int
-}
-
-type nodeRec struct {
-	Pub  string `json:"pub"`
-	Name string `json:"name"`
-	IP   string `json:"ip"`
-	MAC  string `json:"mac"`
-}
-
-type nodeStore struct {
-	mu    sync.Mutex
-	comms map[string]community
-	nodes map[string]map[string]*nodeRec // comm -> nodeIDhex -> rec
-}
-
-func newNodeStore() *nodeStore {
-	return &nodeStore{
-		comms: map[string]community{"oneq": {Subnet: "10.10.0.0/24", MTU: 1220}},
-		nodes: map[string]map[string]*nodeRec{},
-	}
-}
 
 // deriveMAC mirrors meshdb.derive_mac: sha256("mac"+node_id+salt byte), 0x02 prefix (locally administered, unicast) + 5 bytes.
 func deriveMAC(nodeID []byte, salt byte) string {
@@ -94,7 +68,7 @@ type httpErr struct{ msg string }
 
 func (e *httpErr) Error() string { return e.msg }
 
-func handlePutNode(ns *nodeStore) http.HandlerFunc {
+func handlePutNode(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")
 		raw, err := hex.DecodeString(nid)
@@ -121,30 +95,27 @@ func handlePutNode(ns *nodeStore) http.HandlerFunc {
 			return
 		}
 
-		ns.mu.Lock()
-		defer ns.mu.Unlock()
-		c, ok := ns.comms[comm]
+		subnet, mtu, ok := store.Community(comm)
 		if !ok {
 			http.Error(w, "unknown community", http.StatusNotFound)
 			return
 		}
-		if ns.nodes[comm] == nil {
-			ns.nodes[comm] = map[string]*nodeRec{}
+
+		rec, err := store.GetNode(comm, nid)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
 		}
-		rec, exists := ns.nodes[comm][nid]
-		if !exists {
-			taken := map[string]bool{}
-			for _, r := range ns.nodes[comm] {
-				taken[r.IP] = true
+		if rec == nil {
+			ips, macs, err := store.UsedIPsAndMACs(comm)
+			if err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
 			}
-			ip, err := allocIP(c.Subnet, raw, taken)
+			ip, err := allocIP(subnet, raw, ips)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInsufficientStorage)
 				return
-			}
-			macs := map[string]bool{}
-			for _, r := range ns.nodes[comm] {
-				macs[r.MAC] = true
 			}
 			var mac string
 			for salt := byte(0); ; salt++ {
@@ -153,17 +124,21 @@ func handlePutNode(ns *nodeStore) http.HandlerFunc {
 					break
 				}
 			}
-			rec = &nodeRec{Pub: body.Pub, Name: body.Name, IP: ip, MAC: mac}
-			ns.nodes[comm][nid] = rec
+			rec = &NodeRecord{Pub: body.Pub, Name: body.Name, IP: ip, MAC: mac}
 		} else if body.Name != "" {
 			rec.Name = body.Name
 		}
+		// owner left blank (no auth account model wired to node ownership yet in this prototype)
+		if err := store.UpsertNode(comm, nid, rec.Pub, rec.Name, rec.IP, rec.MAC, rec.Owner); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
 
-		ones, _ := prefixOf(c.Subnet)
+		ones, _ := prefixOf(subnet)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
-			"ip": rec.IP, "mac": rec.MAC, "prefix": ones, "mtu": c.MTU,
-			"subnet": c.Subnet, "now_ms": time.Now().UnixMilli(),
+			"ip": rec.IP, "mac": rec.MAC, "prefix": ones, "mtu": mtu,
+			"subnet": subnet, "now_ms": time.Now().UnixMilli(),
 		})
 	}
 }
@@ -177,13 +152,16 @@ func prefixOf(cidr string) (int, int) {
 	return ones, bits
 }
 
-func handleListNodes(ns *nodeStore, reg *registry) http.HandlerFunc {
+func handleListNodes(store *Store, reg *registry) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")
-		ns.mu.Lock()
-		defer ns.mu.Unlock()
+		nodes, err := store.ListNodes(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
 		out := []map[string]any{}
-		for id, r := range ns.nodes[comm] {
+		for id, r := range nodes {
 			online := reg.get(comm+"/"+id) != nil
 			out = append(out, map[string]any{
 				"id": id, "ip": r.IP, "mac": r.MAC, "name": r.Name, "online": online,
@@ -194,30 +172,27 @@ func handleListNodes(ns *nodeStore, reg *registry) http.HandlerFunc {
 	}
 }
 
-func handleDeleteNode(ns *nodeStore) http.HandlerFunc {
+func handleDeleteNode(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")
-		ns.mu.Lock()
-		if ns.nodes[comm] != nil {
-			delete(ns.nodes[comm], nid)
+		if err := store.DeleteNode(comm, nid); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
 		}
-		ns.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func handleComm(ns *nodeStore) http.HandlerFunc {
+func handleComm(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")
-		ns.mu.Lock()
-		c, ok := ns.comms[comm]
-		ns.mu.Unlock()
+		subnet, mtu, ok := store.Community(comm)
 		if !ok {
 			http.Error(w, "unknown community", http.StatusNotFound)
 			return
 		}
-		ones, _ := prefixOf(c.Subnet)
+		ones, _ := prefixOf(subnet)
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"subnet": c.Subnet, "prefix": ones, "mtu": c.MTU})
+		json.NewEncoder(w).Encode(map[string]any{"subnet": subnet, "prefix": ones, "mtu": mtu})
 	}
 }

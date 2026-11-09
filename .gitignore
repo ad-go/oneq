@@ -25,6 +25,10 @@ server-go/node/*.exe
 server-go/node/node_*
 server-go/node/*.key
 server-go/node/*.key.pub
+server-go/*.db
+server-go/*.db-wal
+server-go/*.db-shm
+server-go/master.key
 client/core/Cargo.toml.orig
 client/relay/dist/
 dist-packages/
