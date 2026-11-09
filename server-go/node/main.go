@@ -2,11 +2,14 @@
 // full data path — not just the handshake math verified in crypto_test.go, but actual IP packets
 // (a real `ping`) flowing TUN -> encrypt -> transport -> decrypt -> TUN between instances.
 // Two modes: direct UDP P2P between exactly two instances (peer address and public key given on the
-// command line / a file — handshake()/pumpTunToWire()/pumpWireToTun() below), or via a relay's
-// /v1/relay WebSocket (2026-11-09: relayclient.go logs in and registers this node's key; mesh.go
-// discovers every other community member and keeps a session per peer, routing TUN packets by the
-// relay-allocated IPv4 destination — a real many-node mesh, not just a pair). Still missing either
-// way: NAT traversal/STUN client, fragmentation, re-handshake, roaming. See README.md.
+// command line / a file — direct.go), or via a relay's /v1/relay WebSocket (2026-11-09:
+// relayclient.go logs in and registers this node's key; mesh.go discovers every other community
+// member and keeps a session per peer, routing TUN packets by the relay-allocated IPv4 destination
+// — a real many-node mesh, not just a pair). Both modes proactively renew a session before it
+// expires and send keepalives (direct.go/mesh.go, mirroring oneqtunel.py's Peer._tick) — added the
+// same day after noticing nothing did that at all, which would have made every session in this
+// file's earlier tests stop working 3 minutes in. Still missing either way: NAT traversal/STUN
+// client, fragmentation, roaming (the peer's address changing), direct/relay fallback. See README.md.
 package main
 
 import (
@@ -18,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -140,117 +144,10 @@ func runDirectMode(me *Identity, peerAddr, peerPubFile, listen, ifname, tunCIDR 
 	tr := &udpTransport{conn: conn, remote: remote}
 
 	dev := createAndConfigureTUN(ifname, tunCIDR)
-	sess := handshake(me, peerPub, tr, initiate)
-	log.Printf("session established (local idx %d, remote idx %d)", sess.LocalIdx, sess.RemoteIdx)
-
-	go pumpTunToWire(dev, tr, sess)
-	pumpWireToTun(dev, tr, sess)
-}
-
-// handshake blocks until a session is established with the single configured peer (direct mode).
-func handshake(me *Identity, peerPub []byte, tr transport, initiate bool) *MSession {
-	myIdx := uint32(1)
-	if initiate {
-		msg, st, err := InitCreate(me, peerPub, myIdx, 0)
-		if err != nil {
-			log.Fatalf("InitCreate: %v", err)
-		}
-		for {
-			if err := tr.Send(msg); err != nil {
-				log.Fatalf("send INIT: %v", err)
-			}
-			data, err := recvWithTimeout(tr, 2*time.Second)
-			if err != nil {
-				log.Printf("waiting for RESP: %v, retrying", err)
-				continue
-			}
-			sendKey, recvKey, peerIdx, err := RespConsume(me, st, data)
-			if err != nil {
-				log.Printf("bad RESP (%v), retrying", err)
-				continue
-			}
-			return NewMSession(sendKey, recvKey, true, myIdx, peerIdx)
-		}
-	}
-	for {
-		data, err := tr.Recv()
-		if err != nil {
-			log.Fatalf("read: %v", err)
-		}
-		_, ck, h, E, ek, senderIdx, err := InitConsume(me, peerPub, data)
-		if err != nil {
-			continue // not a (valid) INIT yet; keep waiting
-		}
-		msg, sendKey, recvKey, err := RespCreate(me, peerPub, ck, h, E, ek, myIdx, senderIdx)
-		if err != nil {
-			log.Fatalf("RespCreate: %v", err)
-		}
-		if err := tr.Send(msg); err != nil {
-			log.Fatalf("send RESP: %v", err)
-		}
-		return NewMSession(sendKey, recvKey, false, myIdx, senderIdx)
-	}
-}
-
-// recvWithTimeout is used only by the initiator's retry loop; UDP has a native read deadline, but
-// the simplest approach that works the same way for any transport is a goroutine+channel race
-// against a timer.
-func recvWithTimeout(tr transport, d time.Duration) ([]byte, error) {
-	type result struct {
-		data []byte
-		err  error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		data, err := tr.Recv()
-		ch <- result{data, err}
-	}()
-	select {
-	case r := <-ch:
-		return r.data, r.err
-	case <-time.After(d):
-		return nil, fmt.Errorf("timeout")
-	}
-}
-
-func pumpTunToWire(dev tun.Device, tr transport, sess *MSession) {
-	bufs := [][]byte{make([]byte, 2048)}
-	sizes := make([]int, 1)
-	for {
-		n, err := dev.Read(bufs, sizes, 0)
-		if err != nil {
-			log.Fatalf("TUN read: %v", err)
-		}
-		if n == 0 {
-			continue
-		}
-		pkt, err := sess.Encrypt(bufs[0][:sizes[0]], mData)
-		if err != nil {
-			log.Printf("encrypt: %v (session likely expired)", err)
-			continue
-		}
-		if err := tr.Send(pkt); err != nil {
-			log.Printf("send: %v", err)
-		}
-	}
-}
-
-func pumpWireToTun(dev tun.Device, tr transport, sess *MSession) {
-	bufs := [][]byte{nil}
-	for {
-		data, err := tr.Recv()
-		if err != nil {
-			log.Fatalf("recv: %v", err)
-		}
-		pt := sess.Decrypt(data)
-		if pt == nil {
-			continue
-		}
-		bufs[0] = pt
-		if _, err := dev.Write(bufs, 0); err != nil {
-			log.Printf("TUN write: %v", err)
-		}
-	}
+	dp := newDirectPeer(me, peerPub, tr, dev, initiate)
+	go dp.maintainLoop()
+	go dp.pumpTunOut()
+	dp.dispatchLoop() // blocks forever
 }
 
 // --- via-relay mode: discovers and meshes with every other community member (mesh.go). ---
@@ -294,8 +191,11 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 	mn := newMeshNode(me, mux, dev)
 
 	// the peer(s) may not have registered yet (everyone typically starts around the same time):
-	// retry discovery instead of failing immediately, whether we want one specific peer
-	// (-peer-node-id) or every community member (the default).
+	// retry discovery for a bit instead of settling immediately for "nobody's here yet", whether we
+	// want one specific peer (-peer-node-id) or every community member (the default). If nobody
+	// ever shows up in that window, proceed anyway with zero peers rather than giving up — being
+	// first online is normal (e.g. the first node of a fresh community), and discoverNewPeers below
+	// keeps looking for the rest of this process's life.
 	var peers []relayNode
 	for tries := 0; ; tries++ {
 		if list, err := rc.ListNodes(community); err == nil {
@@ -305,12 +205,10 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 			}
 		}
 		if tries >= 14 {
+			log.Printf("no other community members found yet after retrying; continuing, periodic discovery will keep looking")
 			break
 		}
 		time.Sleep(time.Second)
-	}
-	if len(peers) == 0 {
-		log.Fatal("no other community members found after retrying")
 	}
 	for _, n := range peers {
 		pub, err := base64.StdEncoding.DecodeString(n.Pub)
@@ -323,7 +221,39 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 	}
 
 	go mn.pumpTunOut()
+	go mn.maintainLoop()
+	go discoverNewPeers(rc, mn, community, myIDHex, peerNodeID)
 	mn.dispatchLoop() // blocks forever
+}
+
+// discoverNewPeers re-polls the relay's node list periodically and meshes with anyone new (the
+// initial list above is otherwise fetched once, so a member joining the community later would
+// never be reached without a restart). Never removes a peer that drops out of the list — a node
+// deleted from the registry mid-session just goes quiet; see README.md's gap list.
+func discoverNewPeers(rc *relayClient, mn *meshNode, community, myIDHex, peerNodeID string) {
+	for {
+		time.Sleep(30 * time.Second)
+		list, err := rc.ListNodes(community)
+		if err != nil {
+			log.Printf("peer discovery: %v", err)
+			continue
+		}
+		for _, n := range filterPeers(list, myIDHex, peerNodeID) {
+			mn.mu.RLock()
+			_, known := mn.byID[strings.ToLower(n.ID)]
+			mn.mu.RUnlock()
+			if known {
+				continue
+			}
+			pub, err := base64.StdEncoding.DecodeString(n.Pub)
+			if err != nil || len(pub) != pubLen {
+				log.Printf("peer %s: bad public key, skipping", n.ID)
+				continue
+			}
+			mn.addPeer(mustHexDecode(n.ID), pub, net.ParseIP(n.IP))
+			log.Printf("meshing with newly discovered %s (%s)", n.ID[:8], n.IP)
+		}
+	}
 }
 
 // filterPeers drops self and, when peerNodeID is set, every member except that one.
@@ -364,14 +294,38 @@ func createAndConfigureTUN(ifname, cidr string) tun.Device {
 	return dev
 }
 
-// configureInterface assigns the address and brings the interface up. Linux only for now (the
-// project's existing OS-specific route/interface code — client/core/src/routes_os.rs — is the
-// model for adding macOS/Windows here; out of scope for this prototype, see README.md).
+// configureInterface assigns the address and brings the interface up. Linux is exercised by every
+// live test in this project's session notes; the macOS and Windows branches below (added
+// 2026-11-09) are best-effort ports of the common `ifconfig utunN`/`netsh interface ip` patterns —
+// UNTESTED, no macOS/Windows host was exercised for this change (see README.md's gap list) — not
+// skipped outright, since getting the commands wrong in a way that's easy to fix beats not having
+// tried. client/core/src/routes_os.rs remains the project's actual cross-platform reference.
 func configureInterface(ifname, cidr string) error {
-	if err := run("ip", "addr", "add", cidr, "dev", ifname); err != nil {
-		return err
+	switch runtime.GOOS {
+	case "linux":
+		if err := run("ip", "addr", "add", cidr, "dev", ifname); err != nil {
+			return err
+		}
+		return run("ip", "link", "set", ifname, "up")
+	case "darwin":
+		ip, ipnet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return err
+		}
+		mask := net.IP(ipnet.Mask).String()
+		// utun devices are point-to-point; using the same address for local and "peer" (common for
+		// WireGuard-style utun setups) and a real netmask keeps the subnet visible to routing.
+		return run("ifconfig", ifname, "inet", ip.String(), ip.String(), "netmask", mask, "up")
+	case "windows":
+		ip, ipnet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return err
+		}
+		mask := net.IP(ipnet.Mask).String()
+		return run("netsh", "interface", "ip", "set", "address", "name=\""+ifname+"\"", "static", ip.String(), mask)
+	default:
+		return fmt.Errorf("configureInterface: unsupported OS %s", runtime.GOOS)
 	}
-	return run("ip", "link", "set", ifname, "up")
 }
 
 func run(name string, args ...string) error {

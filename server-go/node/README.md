@@ -27,10 +27,10 @@ So a Go node, a Python node and the Rust client all speak the identical wire pro
 all three can *load* each other's exported private keys (Rust needs a fresh identity, matching the
 2026-11-08 session's finding when migrating a host from the Python node to the Rust client).
 
-## Real TUN, real ping — three times
+## Real TUN, real ping — five times
 
 Real TUN interfaces, real ICMP packets round-tripping through TUN → encrypt → transport → decrypt →
-TUN, **0% packet loss**, proven three times with growing scope, all 2026-11-09 except the first:
+TUN, **0% packet loss**, proven five times with growing scope, all 2026-11-09 except the first:
 
 1. **Direct P2P** (`10.77.0.1`/`10.77.0.2`, UDP on loopback): two instances, manual key exchange.
 2. **Relay, one peer**: both nodes logged in with a relay account, registered their keys, looked
@@ -41,10 +41,19 @@ TUN, **0% packet loss**, proven three times with growing scope, all 2026-11-09 e
    pair independently agreed on who initiates by comparing node ids (lower id goes first — no
    coordination, no `-initiate` flag); all 3 pairwise handshakes completed and **all 6 directional
    pings (3 pairs × 2 directions) succeeded**, 0% loss each.
+4. **Session renewal past the old cliff**: two nodes meshed, pinged at t=0/60/120/160/195s. Before
+   this day's session-maintenance work (`mesh.go`/`direct.go`'s `tick`), a session simply stopped
+   working once it turned 180s old (`REJECT_AFTER` in `crypto.go`) — nothing re-handshook. The log
+   shows a second `session established` line at t≈132s (the initiator renewing at `REKEY_AFTER`,
+   120s, plus its retry spacing), zero `session expired` lines, and **every ping through t=195s
+   still 0% loss** — 15s past where the old cliff would have broken it.
+5. **Re-discovery without a restart**: node A started alone (no peers — it now proceeds instead of
+   exiting), node C joined ~18s later; A's log shows `meshing with newly discovered <C's id>` at the
+   next 30s poll, a session came up, and the ping succeeded — no restart of A involved.
 
-Tests 2 and 3 forced each ping through its own TUN device with policy routing (`ip rule`/`ip route
-... table N`), since testing several nodes of the *same* mesh on *one* test host puts every TUN
-interface on the same `/24` and the kernel can't otherwise tell them apart; a real deployment
+Tests 2, 3 and 4 forced each ping through its own TUN device with policy routing (`ip rule`/`ip
+route ... table N`), since testing several nodes of the *same* mesh on *one* test host puts every
+TUN interface on the same `/24` and the kernel can't otherwise tell them apart; a real deployment
 (separate machines) doesn't have this wrinkle.
 
 ## What's implemented
@@ -64,26 +73,37 @@ interface on the same `/24` and the kernel can't otherwise tell them apart; a re
   (bearer-token authenticated, matching the relay's `claims()` check): one handshake and one
   `MSession` per peer, TUN packets routed to the right peer by matching the packet's IPv4
   destination against the relay-allocated address of each (`mesh.go`'s `byIP`).
+- **Session maintenance** (`mesh.go`'s `tick`/`direct.go`'s `tick`, both modes), mirroring
+  `oneqtunel.py`'s `Peer._tick`: a session is renewed (fresh INIT) once it's `REKEY_AFTER` (120s)
+  old, retried every `HS_RETRY` (5s) until it lands, well before the hard `REJECT_AFTER` cutoff
+  (180s) where it would otherwise just stop working — proven live, see "Real TUN, real ping" above.
+  An established session with no other traffic for `KEEPALIVE` (25s) gets an empty DATA packet.
+- **Re-discovery** (`main.go`'s `discoverNewPeers`, relay mode only): re-polls `GET
+  /v1/c/{comm}/nodes` every 30s and meshes with anyone new, so a community member that joins after
+  this node started still gets found — also proven live. Starting with zero peers (nobody else
+  registered yet) no longer exits; it proceeds and keeps looking.
+- **macOS/Windows TUN interface configuration** (`main.go`'s `configureInterface`, added this day):
+  best-effort `ifconfig`/`netsh` commands for assigning the address — see the gap below, this one
+  is unverified.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
 
 - Falling back from direct to relay (or trying both): it's one or the other, chosen at startup by
   which flags are given, not negotiated/attempted per peer.
-- Re-discovery: relay mode's peer list is fetched once at startup; a member joining the community
-  later isn't picked up without a restart.
-- IPv6 (`mesh.go`'s `ipv4Dst` only parses IPv4 headers to route outbound TUN packets to a peer).
-- NAT traversal / STUN client, port mapping, NAT classification — relay mode sidesteps needing this
-  for connectivity (the relay forwards everything), but a real deployment still wants direct paths
-  when possible.
+- IPv6: not actually a gap for this project — `meshdb.create_community` only accepts IPv4 subnets,
+  so a mesh's own traffic is always IPv4; `mesh.go`'s `ipv4Dst` matches that.
+- NAT traversal / STUN client, port mapping, NAT classification, roaming (the peer's address
+  changing) — relay mode sidesteps needing this for connectivity (the relay forwards everything),
+  but a real deployment still wants direct paths when possible, and direct mode has no fallback to
+  relay if its one fixed peer address stops working.
 - Fragmentation (`FRAG`/`T_PUNCH` messages) — packets larger than fit in one UDP datagram are not
-  split; the TUN MTU (1220) keeps this from mattering in the ping test, but a real deployment needs
+  split; the TUN MTU (1220) keeps this from mattering in the ping tests, but a real deployment needs
   it.
-- Re-handshake / session rotation (`REJECT_AFTER` is honored — the session simply stops working —
-  but nothing automatically re-handshakes), roaming (peer address changes), keepalives.
-- macOS/Windows interface configuration (`configureInterface` in `main.go` only runs `ip addr`/
-  `ip link` — Linux only; the project's own `client/core/src/routes_os.rs` is the model for adding
-  the other platforms).
+- macOS/Windows TUN interface configuration is implemented (see above) but **untested** — no
+  macOS/Windows host was exercised for this session's change, only read against the common
+  `ifconfig utunN`/`netsh interface ip` patterns; `client/core/src/routes_os.rs` remains the
+  project's actual, tested cross-platform reference.
 - Persistence beyond the on-disk identity file.
 
 ## Build
@@ -130,10 +150,13 @@ sudo ./oneqnode-go -key-file c.key -ifname oneqC -relay-url http://127.0.0.1:809
 
 Each instance logs in, registers its key (the relay allocates the TUN address — `-tun-ip` is only
 needed to override it), lists the community (retrying for ~15s in case nobody else has registered
-yet) and meshes with **every other member it finds** — no `-peer`/`-peer-pub-file`/`-listen`/
-`-initiate` needed: the relay replaces the out-of-band key exchange and the direct UDP socket, and
-each pair decides who sends the first handshake message by comparing node ids, not a flag. Add
-`-peer-node-id <hex>` to connect to only that one member instead of the whole community.
+yet, but proceeding either way) and meshes with **every other member it finds** — no
+`-peer`/`-peer-pub-file`/`-listen`/`-initiate` needed: the relay replaces the out-of-band key
+exchange and the direct UDP socket, and each pair decides who sends the first handshake message by
+comparing node ids, not a flag. Add `-peer-node-id <hex>` to connect to only that one member instead
+of the whole community. Every 30s it re-checks the community for anyone new (`discoverNewPeers`) —
+no restart needed when a member joins later — and keeps each session renewed indefinitely (see
+"Real TUN, real ping" above).
 
 ## Test
 
