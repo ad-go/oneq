@@ -100,6 +100,34 @@ jobs:
           name: fuzz-crash-${{ matrix.target }}
           path: client/fuzz/artifacts/${{ matrix.target }}
 
+  go:
+    name: Go relay/node prototype (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: server-go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server-go/go.mod
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./...
+      - name: build the node for every target platform (pure Go, no cgo needed by modernc.org/sqlite)
+        working-directory: server-go/node
+        shell: bash
+        run: |
+          GOOS=linux GOARCH=amd64 go build -o /dev/null .
+          GOOS=linux GOARCH=arm64 go build -o /dev/null .
+          GOOS=darwin GOARCH=amd64 go build -o /dev/null .
+          GOOS=darwin GOARCH=arm64 go build -o /dev/null .
+          GOOS=windows GOARCH=amd64 go build -o /dev/null .
+
   extension:
     name: Browser extension
     runs-on: ubuntu-latest
@@ -117,3 +145,8 @@ jobs:
 # * Left out on purpose: test_nginx_proxy.py (needs nginx and certificates), client/browser/test/chrome_e2e.py (needs a browser),
 #   the Flutter app and the Android build, and every release/signing step. Release builds and signing keys belong in a separate
 #   workflow on `v*` tags that reads the signing key from GitHub Secrets; it is not written yet.
+# * go: server-go/'s own cross-language tests (vs the real Python meshproto.py/oneqpop.py/oneqtunel.py) use WSL + a trixie
+#   chroot that only exists on the author's machine; they skip themselves (not fail) when that isn't present, same pattern
+#   as the Python root tests above. Nothing here creates a TUN device or needs root/CAP_NET_ADMIN (all exercised manually,
+#   see server-go/README.md and server-go/node/README.md's "Real TUN, real ping" sections) — go test is safe on a normal
+#   runner. "build the node for every target platform" is a compile-only smoke check (no binaries kept).
