@@ -11,6 +11,16 @@
 // established session gets an empty keepalive DATA packet if nothing else has been sent in
 // KEEPALIVE (25s). Without this, every session in the earlier same-day mesh tests would have simply
 // stopped working 3 minutes in — short enough that it was never hit by those tests, but a real gap.
+//
+// Opportunistic direct path (added even later the same day): if a peer reported a usable endpoint
+// (its own NAT classification — nat.go — said "open"/"cone"/"port-restricted", so the address is
+// reusable by someone else), DATA is sent both via the relay and as a probe straight to that
+// address over directConn; once a DATA packet actually arrives back from the peer over that direct
+// path, sendData switches to sending only that way, falling back to relay+re-probe if it goes
+// quiet for DIRECT_STALE (oneqtunel.py's constant). The handshake itself always happens over the
+// relay — only the data plane moves, which keeps this far simpler than oneqtunel.py's full
+// candidate-gathering/hole-punching Peer class while still cutting relay load once two peers can
+// actually reach each other.
 package main
 
 import (
@@ -28,6 +38,7 @@ const (
 	rekeyAfter     = 120 * time.Second // oneqtunel.REKEY_AFTER: renew a session before it goes unusable
 	hsRetry        = 5 * time.Second   // oneqtunel.HS_RETRY: minimum spacing between INIT (re)sends
 	keepaliveEvery = 25 * time.Second  // oneqtunel.KEEPALIVE: idle time before sending an empty DATA packet
+	directStale    = 75 * time.Second  // oneqtunel.DIRECT_STALE: fall back to the relay if the direct path goes quiet
 	tickInterval   = 2 * time.Second
 )
 
@@ -38,6 +49,10 @@ type peerConn struct {
 	ip        net.IP
 	initiator bool
 
+	directAddr      atomic.Pointer[net.UDPAddr] // nil if the peer reported no usable endpoint (or direct is off)
+	directConfirmed atomic.Bool                 // a DATA packet has actually arrived from the peer over directAddr
+	lastDirectRx    atomic.Int64                // UnixNano of the last such packet
+
 	sess   atomic.Pointer[MSession] // nil until the handshake with this peer completes (or after it expires)
 	lastTx atomic.Int64             // UnixNano of the last packet (DATA or keepalive) sent to this peer
 
@@ -47,17 +62,22 @@ type peerConn struct {
 }
 
 type meshNode struct {
-	me  *Identity
-	mux *relayMux
-	dev tun.Device
+	me         *Identity
+	mux        *relayMux
+	dev        tun.Device
+	directConn *net.UDPConn // nil: no NAT classification was available, direct path disabled entirely
 
-	mu   sync.RWMutex
-	byID map[string]*peerConn
-	byIP map[string]*peerConn
+	mu           sync.RWMutex
+	byID         map[string]*peerConn
+	byIP         map[string]*peerConn
+	byDirectAddr map[string]*peerConn
 }
 
-func newMeshNode(me *Identity, mux *relayMux, dev tun.Device) *meshNode {
-	return &meshNode{me: me, mux: mux, dev: dev, byID: map[string]*peerConn{}, byIP: map[string]*peerConn{}}
+func newMeshNode(me *Identity, mux *relayMux, dev tun.Device, directConn *net.UDPConn) *meshNode {
+	return &meshNode{
+		me: me, mux: mux, dev: dev, directConn: directConn,
+		byID: map[string]*peerConn{}, byIP: map[string]*peerConn{}, byDirectAddr: map[string]*peerConn{},
+	}
 }
 
 // bytesLess orders two equal-length byte slices, used only to let both sides of a pair agree,
@@ -66,13 +86,25 @@ func bytesLess(a, b []byte) bool { return bytes.Compare(a, b) < 0 }
 
 // addPeer registers a community member discovered via the relay and, if we're the initiator for
 // this pair, sends the first INIT; maintainLoop takes over retrying and, later, renewing it.
-func (mn *meshNode) addPeer(id, pub []byte, ip net.IP) *peerConn {
+// endpoint is the peer's self-reported "ip:port" candidate for the direct path, or "" for none.
+func (mn *meshNode) addPeer(id, pub []byte, ip net.IP, endpoint string) *peerConn {
 	idHex := hexID(id)
 	p := &peerConn{id: id, idHex: idHex, pub: pub, ip: ip, initiator: bytesLess(mn.me.NodeID(), id)}
+	var addr *net.UDPAddr
+	if mn.directConn != nil && endpoint != "" {
+		addr, _ = net.ResolveUDPAddr("udp4", endpoint)
+		if addr != nil {
+			p.directAddr.Store(addr)
+		}
+	}
 	mn.mu.Lock()
 	mn.byID[idHex] = p
 	if ip != nil {
 		mn.byIP[ip.String()] = p
+	}
+	if addr != nil {
+		mn.byDirectAddr[addr.String()] = p
+		log.Printf("peer %s: direct-path candidate %s", idHex[:8], addr)
 	}
 	mn.mu.Unlock()
 	if p.initiator {
@@ -81,8 +113,39 @@ func (mn *meshNode) addPeer(id, pub []byte, ip net.IP) *peerConn {
 	return p
 }
 
+// updatePeerEndpoint sets a known peer's direct-path candidate if it doesn't have one yet (or the
+// relay is now reporting a different one) — covers a peer whose own NAT classification was still
+// in flight when we first discovered it (addPeer ran with endpoint == ""), which discoverNewPeers'
+// "already known, skip" check would otherwise never revisit.
+func (mn *meshNode) updatePeerEndpoint(idHex, endpoint string) {
+	if mn.directConn == nil || endpoint == "" {
+		return
+	}
+	addr, err := net.ResolveUDPAddr("udp4", endpoint)
+	if err != nil {
+		return
+	}
+	mn.mu.Lock()
+	defer mn.mu.Unlock()
+	p, ok := mn.byID[idHex]
+	if !ok {
+		return
+	}
+	old := p.directAddr.Load()
+	if old != nil && old.String() == addr.String() {
+		return
+	}
+	if old != nil {
+		delete(mn.byDirectAddr, old.String())
+	}
+	p.directAddr.Store(addr)
+	mn.byDirectAddr[addr.String()] = p
+	log.Printf("peer %s: learned direct-path candidate %s", idHex[:8], addr)
+}
+
 // sendInit mirrors oneqtunel.Peer._send_init: build and send a fresh INIT, recording it as the
-// one pending RESP (and when it was sent, for maintainLoop's retry/renewal spacing).
+// one pending RESP (and when it was sent, for maintainLoop's retry/renewal spacing). The handshake
+// always goes over the relay, even once a direct path exists — see the file header.
 func (mn *meshNode) sendInit(p *peerConn) {
 	msg, st, err := InitCreate(mn.me, p.pub, 1, 0)
 	if err != nil {
@@ -96,6 +159,28 @@ func (mn *meshNode) sendInit(p *peerConn) {
 	if err := mn.mux.SendTo(p.id, msg); err != nil {
 		log.Printf("peer %s: send INIT: %v", p.idHex[:8], err)
 	}
+}
+
+// sendData mirrors the gist of oneqtunel.Peer._send_raw's path choice, simplified: prefer a
+// confirmed, fresh direct path; otherwise send over the relay and, if the peer has a candidate
+// address at all, also fire a copy straight at it as a probe (cheap — it's just UDP — and it's
+// how a peer that has never heard from us directly gets its first chance to).
+func (mn *meshNode) sendData(p *peerConn, ct []byte) error {
+	addr := p.directAddr.Load()
+	if mn.directConn == nil || addr == nil {
+		return mn.mux.SendTo(p.id, ct)
+	}
+	if p.directConfirmed.Load() {
+		if time.Since(time.Unix(0, p.lastDirectRx.Load())) <= directStale {
+			_, err := mn.directConn.WriteToUDP(ct, addr)
+			return err
+		}
+		p.directConfirmed.Store(false)
+		log.Printf("peer %s: direct path stale, falling back to relay", p.idHex[:8])
+	}
+	err := mn.mux.SendTo(p.id, ct)
+	mn.directConn.WriteToUDP(ct, addr) // best-effort probe; errors here don't fail the send
+	return err
 }
 
 // maintainLoop mirrors oneqtunel.Peer._tick/_maint, run once for every peer on a timer: expire a
@@ -136,7 +221,7 @@ func (mn *meshNode) tick(p *peerConn, now time.Time) {
 	}
 	if sess != nil && now.Sub(time.Unix(0, p.lastTx.Load())) >= keepaliveEvery {
 		if pkt, err := sess.Encrypt(nil, mData); err == nil {
-			if err := mn.mux.SendTo(p.id, pkt); err == nil {
+			if err := mn.sendData(p, pkt); err == nil {
 				p.lastTx.Store(now.UnixNano())
 			}
 		}
@@ -162,6 +247,48 @@ func (mn *meshNode) dispatchLoop() {
 	}
 }
 
+// directRecvLoop reads the shared direct-path UDP socket: DATA packets only (the handshake always
+// goes over the relay — see the file header), matched to a peer by source address. A packet that
+// decrypts successfully is the proof the direct path actually works both ways, so it's what flips
+// directConfirmed, not just having sent a probe.
+func (mn *meshNode) directRecvLoop() {
+	buf := make([]byte, 2048)
+	for {
+		n, from, err := mn.directConn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		data := buf[:n]
+		if len(data) == 0 || data[0] != mData {
+			continue // handshake fragments and anything else don't travel this path
+		}
+		mn.mu.RLock()
+		p := mn.byDirectAddr[from.String()]
+		mn.mu.RUnlock()
+		if p == nil {
+			continue // not (yet) a known peer's candidate address
+		}
+		sess := p.sess.Load()
+		if sess == nil {
+			continue
+		}
+		pt := sess.Decrypt(data)
+		if pt == nil {
+			continue
+		}
+		if !p.directConfirmed.Swap(true) {
+			log.Printf("peer %s: direct path confirmed (%s)", p.idHex[:8], from)
+		}
+		p.lastDirectRx.Store(time.Now().UnixNano())
+		if len(pt) == 0 {
+			continue // the peer's keepalive; nothing to deliver, but it still proves the path works
+		}
+		if err := writeToTUN(mn.dev, pt); err != nil {
+			log.Printf("TUN write: %v", err)
+		}
+	}
+}
+
 func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 	switch data[0] {
 	case mInit:
@@ -181,6 +308,7 @@ func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 		// unconditional: this also handles the peer renewing its session with us, not just the
 		// first handshake — a fresh INIT always wins, matching oneqtunel's resp_create path.
 		p.sess.Store(NewMSession(sendKey, recvKey, false, 1, senderIdx))
+		p.directConfirmed.Store(false) // a new session invalidates whatever the old one had proven
 		log.Printf("session established with %s (responder)", p.idHex[:8])
 	case mResp:
 		p.hsMu.Lock()
@@ -197,6 +325,7 @@ func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 		p.pendingInit = nil // consumed: a duplicate/late RESP for this attempt is now ignored above
 		p.hsMu.Unlock()
 		p.sess.Store(NewMSession(sendKey, recvKey, true, 1, peerIdx))
+		p.directConfirmed.Store(false)
 		log.Printf("session established with %s (initiator)", p.idHex[:8])
 	case mData:
 		sess := p.sess.Load()
@@ -210,7 +339,7 @@ func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 		if len(pt) == 0 {
 			return // a peer's keepalive; nothing to deliver to the TUN
 		}
-		if _, err := mn.dev.Write([][]byte{pt}, 0); err != nil {
+		if err := writeToTUN(mn.dev, pt); err != nil {
 			log.Printf("TUN write: %v", err)
 		}
 	}
@@ -250,7 +379,7 @@ func (mn *meshNode) pumpTunOut() {
 		if err != nil {
 			continue // session expired (Usable() false); maintainLoop will renew it shortly
 		}
-		if err := mn.mux.SendTo(p.id, ct); err != nil {
+		if err := mn.sendData(p, ct); err != nil {
 			log.Printf("peer %s: send DATA: %v", p.idHex[:8], err)
 			continue
 		}

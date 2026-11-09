@@ -19,6 +19,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -177,11 +178,11 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 		label, _ = os.Hostname()
 	}
 	myIDHex := hexID(me.NodeID())
-	allocatedIP, err := rc.RegisterNode(community, myIDHex, me.Pub, label)
+	reg, err := rc.RegisterNode(community, myIDHex, me.Pub, label)
 	if err != nil {
 		log.Fatalf("relay register: %v", err)
 	}
-	log.Printf("registered with relay, allocated %s", allocatedIP)
+	log.Printf("registered with relay, allocated %s", reg.IP)
 
 	header := http.Header{"Authorization": {"Bearer " + rc.token}}
 	ws, _, err := websocket.DefaultDialer.Dial(rc.wsURL(community, myIDHex), header)
@@ -192,11 +193,41 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 	mux := newRelayMux(ws)
 
 	if tunCIDR == "" {
-		tunCIDR = allocatedIP + "/24" // TODO: use the community's real prefix, not a hardcoded /24 — see README.md
+		tunCIDR = reg.IP + "/24" // TODO: use the community's real prefix, not a hardcoded /24 — see README.md
 	}
 	dev := createAndConfigureTUN(ifname, tunCIDR)
 
-	mn := newMeshNode(me, mux, dev)
+	// opportunistic direct data path (mesh.go): only set up if the relay runs a STUN service to
+	// classify our own NAT against. Failure here is not fatal — relay mode works fine without it,
+	// just always through the relay.
+	var directConn *net.UDPConn
+	if reg.Stun != nil {
+		if c, err := net.ListenUDP("udp4", &net.UDPAddr{}); err != nil {
+			log.Printf("direct path: UDP socket: %v (continuing relay-only)", err)
+		} else {
+			directConn = c
+			relayHost, hostErr := relayHostname(relayURL)
+			if hostErr != nil {
+				log.Printf("direct path: %v (continuing relay-only)", hostErr)
+			} else if info, err := classifyOwnNAT(directConn, relayHost, reg.Stun); err != nil {
+				log.Printf("direct path: NAT classification: %v (continuing relay-only)", err)
+			} else {
+				log.Printf("NAT classification: type=%s mapped=%v", info.Type, info.Mapped)
+				var endpoints []string
+				if ep := info.PublicEndpoint(); ep != "" {
+					endpoints = []string{ep}
+				}
+				if err := rc.UpdateEndpoints(community, myIDHex, me.Pub, info.Type, endpoints); err != nil {
+					log.Printf("direct path: reporting endpoints: %v", err)
+				}
+			}
+		}
+	}
+
+	mn := newMeshNode(me, mux, dev, directConn)
+	if directConn != nil {
+		go mn.directRecvLoop()
+	}
 
 	// the peer(s) may not have registered yet (everyone typically starts around the same time):
 	// retry discovery for a bit instead of settling immediately for "nobody's here yet", whether we
@@ -224,7 +255,7 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 			log.Printf("peer %s: bad public key, skipping", n.ID)
 			continue
 		}
-		mn.addPeer(mustHexDecode(n.ID), pub, net.ParseIP(n.IP))
+		mn.addPeer(mustHexDecode(n.ID), pub, net.ParseIP(n.IP), firstEndpoint(n.Endpoints))
 		log.Printf("meshing with %s (%s)", n.ID[:8], n.IP)
 	}
 
@@ -247,10 +278,15 @@ func discoverNewPeers(rc *relayClient, mn *meshNode, community, myIDHex, peerNod
 			continue
 		}
 		for _, n := range filterPeers(list, myIDHex, peerNodeID) {
+			idHex := strings.ToLower(n.ID)
 			mn.mu.RLock()
-			_, known := mn.byID[strings.ToLower(n.ID)]
+			_, known := mn.byID[idHex]
 			mn.mu.RUnlock()
 			if known {
+				// not new, but its NAT classification may have finished after we first saw it
+				// (ours definitely has, since we're here — see runRelayMode's ordering), so update
+				// its direct-path candidate if it has one and we didn't have one for it yet.
+				mn.updatePeerEndpoint(idHex, firstEndpoint(n.Endpoints))
 				continue
 			}
 			pub, err := base64.StdEncoding.DecodeString(n.Pub)
@@ -258,10 +294,31 @@ func discoverNewPeers(rc *relayClient, mn *meshNode, community, myIDHex, peerNod
 				log.Printf("peer %s: bad public key, skipping", n.ID)
 				continue
 			}
-			mn.addPeer(mustHexDecode(n.ID), pub, net.ParseIP(n.IP))
+			mn.addPeer(mustHexDecode(n.ID), pub, net.ParseIP(n.IP), firstEndpoint(n.Endpoints))
 			log.Printf("meshing with newly discovered %s (%s)", n.ID[:8], n.IP)
 		}
 	}
+}
+
+func firstEndpoint(eps []string) string {
+	if len(eps) == 0 {
+		return ""
+	}
+	return eps[0]
+}
+
+// relayHostname extracts the bare host (no scheme, no port) from a relay base URL, for NAT
+// classification (nat.go's classifyOwnNAT resolves and dials it directly, same as the real node's
+// nat_check CLI resolving the relay's own host).
+func relayHostname(relayURL string) (string, error) {
+	u, err := url.Parse(relayURL)
+	if err != nil {
+		return "", err
+	}
+	if u.Hostname() == "" {
+		return "", fmt.Errorf("relay URL %q has no host", relayURL)
+	}
+	return u.Hostname(), nil
 }
 
 // filterPeers drops self and, when peerNodeID is set, every member except that one.
@@ -288,6 +345,29 @@ func mustHexDecode(s string) []byte {
 }
 
 // --- shared TUN setup. ---
+
+// tunHeaderOffset reserves space at the front of every TUN write for the kernel's virtio_net_hdr
+// (10 bytes on Linux when IFF_VNET_HDR is negotiated — golang.zx2c4.com/wireguard/tun's CreateTUN
+// always requests it, and this kernel grants it). Device.Write fails with "invalid offset" if the
+// offset given is smaller than that size, which is exactly the real bug found and fixed 2026-11-09:
+// every TUN write in this package passed offset=0 until now, so no decrypted packet had ever
+// actually been delivered to a TUN device — every earlier same-day "0% packet loss" ping result
+// was a false positive (same-host kernel short-circuit: the destination address was locally
+// configured on another interface of the same machine, so the kernel answered without the tunnel
+// code running at all — caught by testing across genuinely separate network namespaces instead).
+// 16, not the exact 10, because the real constant isn't exported by the tun package; anything >= 10
+// satisfies the check, and Read needs no equivalent change (see writeToTUN's comment for why).
+const tunHeaderOffset = 16
+
+// writeToTUN delivers a decrypted packet to the TUN device, with the header space Write requires
+// (see tunHeaderOffset) — every DATA-packet delivery path (direct.go, mesh.go) goes through this
+// instead of calling dev.Write directly, so the fix lives in exactly one place.
+func writeToTUN(dev tun.Device, pt []byte) error {
+	buf := make([]byte, tunHeaderOffset+len(pt))
+	copy(buf[tunHeaderOffset:], pt)
+	_, err := dev.Write([][]byte{buf}, tunHeaderOffset)
+	return err
+}
 
 func createAndConfigureTUN(ifname, cidr string) tun.Device {
 	dev, err := tun.CreateTUN(ifname, 1220)

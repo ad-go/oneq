@@ -57,27 +57,62 @@ func (c *relayClient) do(method, path string, body any) (*http.Response, error) 
 	return client.Do(req)
 }
 
+// relayStunInfo is the "stun" field a PUT .../nodes response carries when the relay has a STUN
+// service enabled (oneqrelay.py's comm_info()) — this node's cue to run ClassifyNAT against it.
+type relayStunInfo struct {
+	Port       int `json:"port"`
+	AltPort    int `json:"alt_port"`
+	ChangePort int `json:"change_port"`
+}
+
+type registerResult struct {
+	IP   string
+	Stun *relayStunInfo
+}
+
 // RegisterNode mirrors the client side of PUT /v1/c/{comm}/nodes/{nid} (see nodes.go's
-// handlePutNode): returns the IP this relay allocated (or already had) for this node id.
-func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name string) (ip string, err error) {
+// handlePutNode): the IP this relay allocated (or already had) for this node id, and the relay's
+// STUN service ports if it has one (so this node can measure its own NAT — see UpdateEndpoints).
+func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name string) (*registerResult, error) {
 	resp, err := c.do(http.MethodPut, "/v1/c/"+community+"/nodes/"+nodeIDHex, map[string]string{
 		"pub": base64.StdEncoding.EncodeToString(pub), "name": name,
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("register: %s: %s", resp.Status, b)
+		return nil, fmt.Errorf("register: %s: %s", resp.Status, b)
 	}
 	var d struct {
-		IP string `json:"ip"`
+		IP   string         `json:"ip"`
+		Stun *relayStunInfo `json:"stun"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
-		return "", err
+		return nil, err
 	}
-	return d.IP, nil
+	return &registerResult{IP: d.IP, Stun: d.Stun}, nil
+}
+
+// UpdateEndpoints mirrors the same PUT .../nodes/{nid} call, this time reporting the NAT type and
+// candidate addresses ClassifyNAT measured — other members read these back via ListNodes to try a
+// direct path to this node (mesh.go's directAddr/sendData).
+func (c *relayClient) UpdateEndpoints(community, nodeIDHex string, pub []byte, natType string, endpoints []string) error {
+	resp, err := c.do(http.MethodPut, "/v1/c/"+community+"/nodes/"+nodeIDHex, map[string]any{
+		"pub":       base64.StdEncoding.EncodeToString(pub),
+		"nat":       map[string]string{"type": natType},
+		"endpoints": endpoints,
+	})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("update endpoints: %s: %s", resp.Status, b)
+	}
+	return nil
 }
 
 // LookupPeer mirrors the client side of GET /v1/c/{comm}/nodes (handleListNodes): finds the public
@@ -97,9 +132,10 @@ func (c *relayClient) LookupPeer(community, nodeIDHex string) (pub []byte, err e
 }
 
 type relayNode struct {
-	ID  string `json:"id"`
-	Pub string `json:"pub"`
-	IP  string `json:"ip"`
+	ID        string   `json:"id"`
+	Pub       string   `json:"pub"`
+	IP        string   `json:"ip"`
+	Endpoints []string `json:"endpoints"`
 }
 
 // ListNodes mirrors the client side of GET /v1/c/{comm}/nodes: every member the relay knows about

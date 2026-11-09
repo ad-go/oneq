@@ -144,7 +144,7 @@ func joinNode(store *Store, comm, user, role string, nid []byte, pubB64, name st
 	return rec, nil
 }
 
-func handlePutNode(store *Store, popSecret []byte, requirePoP bool) http.HandlerFunc {
+func handlePutNode(store *Store, popSecret []byte, requirePoP bool, stun *stunInfo) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")
 		c := claimsFrom(req)
@@ -154,11 +154,14 @@ func handlePutNode(store *Store, popSecret []byte, requirePoP bool) http.Handler
 			return
 		}
 		var body struct {
-			Pub    string          `json:"pub"`
-			Name   string          `json:"name"`
-			Offer  *bool           `json:"offer"`
-			Nat    *struct{ Type string `json:"type"` } `json:"nat"`
-			PoP    *popProofMsg    `json:"pop"`
+			Pub       string       `json:"pub"`
+			Name      string       `json:"name"`
+			Offer     *bool        `json:"offer"`
+			Nat       *struct {
+				Type string `json:"type"`
+			} `json:"nat"`
+			PoP       *popProofMsg `json:"pop"`
+			Endpoints []string     `json:"endpoints"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			http.Error(w, "bad body", http.StatusBadRequest)
@@ -203,6 +206,13 @@ func handlePutNode(store *Store, popSecret []byte, requirePoP bool) http.Handler
 				return
 			}
 		}
+		if body.Endpoints != nil {
+			rec.Endpoints = body.Endpoints
+			if err := store.UpsertNode(comm, nid, rec); err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+		}
 
 		subnet, mtu, _ := store.Community(comm)
 		ones, _ := prefixOf(subnet)
@@ -216,10 +226,17 @@ func handlePutNode(store *Store, popSecret []byte, requirePoP bool) http.Handler
 				out["relay_role"] = map[string]any{"max_kbps": g.MaxKbps, "exp": g.ExpMs}
 			}
 		}
+		if stun != nil {
+			out["stun"] = map[string]any{"port": stun.Port, "alt_port": stun.AltPort, "change_port": stun.ChangePort}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(out)
 	}
 }
+
+// stunInfo mirrors the subset of oneqrelay.py's comm_info()'s "stun" field a node needs to run its
+// own NAT classification (node/nat.go's ClassifyNAT) against this relay's STUN service.
+type stunInfo struct{ Port, AltPort, ChangePort int }
 
 func popMode(required bool) string {
 	if required {
@@ -284,7 +301,7 @@ func handleListNodes(store *Store, reg *registry, origin string) http.HandlerFun
 			online := reg.get(comm+"/"+id) != nil
 			item := map[string]any{
 				"id": id, "pub": r.Pub, "ip": r.IP, "mac": r.MAC, "name": r.Name, "owner": r.Owner,
-				"online": online, "offer": r.Offer, "exit_node": r.ExitNode,
+				"online": online, "offer": r.Offer, "exit_node": r.ExitNode, "endpoints": r.Endpoints,
 			}
 			if r.NatType != "" {
 				item["nat"] = map[string]any{"type": r.NatType}

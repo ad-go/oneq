@@ -130,7 +130,7 @@ func (d *directPeer) handleFrame(data []byte) {
 		if len(pt) == 0 {
 			return // decrypt failure, or just the peer's keepalive — either way, nothing to deliver
 		}
-		if _, err := d.dev.Write([][]byte{pt}, 0); err != nil {
+		if err := writeToTUN(d.dev, pt); err != nil {
 			log.Printf("TUN write: %v", err)
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS nodes (
 	exit_node INTEGER NOT NULL DEFAULT 0,
 	exit_node_by TEXT NOT NULL DEFAULT '',
 	pop INTEGER NOT NULL DEFAULT 0,
+	endpoints TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (comm, id)
 );
 CREATE TABLE IF NOT EXISTS routes (
@@ -389,21 +391,32 @@ func (s *Store) DeleteUser(comm, user string) error {
 type NodeRecord struct {
 	Pub, Name, IP, MAC, Owner, NatType, ExitNodeBy string
 	Offer, ExitNode, PoP                           bool
+	Endpoints                                      []string // "ip:port" candidates this node reported reaching it at (set_presence in meshdb.py; simplified here to live on the node row, not a separate TTL presence record — see nodes.go's header)
 }
 
 func (s *Store) UpsertNode(comm, id string, r *NodeRecord) error {
-	_, err := s.db.Exec(`INSERT INTO nodes (comm, id, pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(comm, id) DO UPDATE SET name = excluded.name, offer = excluded.offer, nat_type = excluded.nat_type, pop = excluded.pop`,
-		comm, id, r.Pub, r.Name, r.IP, r.MAC, r.Owner, r.Offer, r.NatType, r.ExitNode, r.ExitNodeBy, r.PoP)
+	_, err := s.db.Exec(`INSERT INTO nodes (comm, id, pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop, endpoints)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(comm, id) DO UPDATE SET name = excluded.name, offer = excluded.offer, nat_type = excluded.nat_type,
+			pop = excluded.pop, endpoints = excluded.endpoints`,
+		comm, id, r.Pub, r.Name, r.IP, r.MAC, r.Owner, r.Offer, r.NatType, r.ExitNode, r.ExitNodeBy, r.PoP, joinEndpoints(r.Endpoints))
 	return err
+}
+
+func joinEndpoints(eps []string) string { return strings.Join(eps, ",") }
+func splitEndpoints(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }
 
 func (s *Store) GetNode(comm, id string) (*NodeRecord, error) {
 	var r NodeRecord
 	var offer, exitNode, pop int
-	err := s.db.QueryRow("SELECT pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop FROM nodes WHERE comm = ? AND id = ?",
-		comm, id).Scan(&r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop)
+	var endpoints string
+	err := s.db.QueryRow("SELECT pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop, endpoints FROM nodes WHERE comm = ? AND id = ?",
+		comm, id).Scan(&r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop, &endpoints)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -411,11 +424,12 @@ func (s *Store) GetNode(comm, id string) (*NodeRecord, error) {
 		return nil, err
 	}
 	r.Offer, r.ExitNode, r.PoP = offer != 0, exitNode != 0, pop != 0
+	r.Endpoints = splitEndpoints(endpoints)
 	return &r, nil
 }
 
 func (s *Store) ListNodes(comm string) (map[string]*NodeRecord, error) {
-	rows, err := s.db.Query("SELECT id, pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop FROM nodes WHERE comm = ?", comm)
+	rows, err := s.db.Query("SELECT id, pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop, endpoints FROM nodes WHERE comm = ?", comm)
 	if err != nil {
 		return nil, err
 	}
@@ -424,11 +438,13 @@ func (s *Store) ListNodes(comm string) (map[string]*NodeRecord, error) {
 	for rows.Next() {
 		var id string
 		var offer, exitNode, pop int
+		var endpoints string
 		r := &NodeRecord{}
-		if err := rows.Scan(&id, &r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop); err != nil {
+		if err := rows.Scan(&id, &r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop, &endpoints); err != nil {
 			return nil, err
 		}
 		r.Offer, r.ExitNode, r.PoP = offer != 0, exitNode != 0, pop != 0
+		r.Endpoints = splitEndpoints(endpoints)
 		out[id] = r
 	}
 	return out, rows.Err()

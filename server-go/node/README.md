@@ -27,38 +27,61 @@ So a Go node, a Python node and the Rust client all speak the identical wire pro
 all three can *load* each other's exported private keys (Rust needs a fresh identity, matching the
 2026-11-08 session's finding when migrating a host from the Python node to the Rust client).
 
-## Real TUN, real ping — six times
+## A real bug every earlier "real ping" test here missed (2026-11-09, read this before the rest)
 
-Real TUN interfaces, real ICMP packets round-tripping through TUN → encrypt → transport → decrypt →
-TUN, **0% packet loss**, proven six times with growing scope, all 2026-11-09 except the first:
+Every "0% packet loss" claim this file made earlier the same day was a **false positive**. The
+root cause: `golang.zx2c4.com/wireguard/tun`'s `CreateTUN` always requests `IFF_VNET_HDR`, which
+this environment's kernel grants, which means `Device.Write` requires its `offset` argument to
+reserve `virtioNetHdrLen` (10) bytes for a virtio-net header — passing `offset: 0`, which every
+`dev.Write` call in this package did until now, makes `Write` fail immediately with `"invalid
+offset"` and deliver nothing. **No decrypted packet had ever actually reached a TUN device.** A
+self-test (`dev.Write([][]byte{make([]byte, 20)}, 0)` right after `CreateTUN`) confirmed it
+directly: `n=0 err=invalid offset`.
 
-1. **Direct P2P** (`10.77.0.1`/`10.77.0.2`, UDP on loopback): two instances, manual key exchange.
-2. **Relay, one peer**: both nodes logged in with a relay account, registered their keys, looked
-   each other's public key up by node id, connected over the relay's `/v1/relay` WebSocket, did the
-   handshake over that transport.
-3. **Relay, full mesh (3 nodes)**: all three logged in, registered, and discovered *every other*
-   community member automatically (no peer specified at all) via `GET /v1/c/{comm}/nodes`; each
-   pair independently agreed on who initiates by comparing node ids (lower id goes first — no
-   coordination, no `-initiate` flag); all 3 pairwise handshakes completed and **all 6 directional
-   pings (3 pairs × 2 directions) succeeded**, 0% loss each.
-4. **Session renewal past the old cliff**: two nodes meshed, pinged at t=0/60/120/160/195s. Before
-   this day's session-maintenance work (`mesh.go`/`direct.go`'s `tick`), a session simply stopped
-   working once it turned 180s old (`REJECT_AFTER` in `crypto.go`) — nothing re-handshook. The log
-   shows a second `session established` line at t≈132s (the initiator renewing at `REKEY_AFTER`,
-   120s, plus its retry spacing), zero `session expired` lines, and **every ping through t=195s
-   still 0% loss** — 15s past where the old cliff would have broken it.
-5. **Re-discovery without a restart**: node A started alone (no peers — it now proceeds instead of
-   exiting), node C joined ~18s later; A's log shows `meshing with newly discovered <C's id>` at the
-   next 30s poll, a session came up, and the ping succeeded — no restart of A involved.
-6. **Direct P2P again, now with fragmented handshakes**: the same two-instance direct mode as test
-   1, but with the INIT/RESP now actually split into `FRAG` datagrams on the wire (see "What's
-   implemented" below) instead of one oversized raw datagram — a regression check after that
-   framing change, not just the cross-language fragment/reassemble proof in `fragment_test.go`.
+Every prior ping "succeeded" anyway because every test ran both mesh peers **as two TUN interfaces
+on the same machine**: pinging a destination address that is *also* configured on another local
+interface of that same machine is answered by the kernel's own "local" routing table — checked
+before any custom route, and before the destination interface's backing process (or correctness)
+matters at all — so `ping` got a reply without the tunnel carrying a single byte. Confirmed
+directly: with the bug still present, killing one node's process entirely and leaving its TUN
+interface/address in place, `ping` to its address **still succeeded**, 0% loss, proving the
+"result" never depended on that node's code running.
 
-Tests 2, 3 and 4 forced each ping through its own TUN device with policy routing (`ip rule`/`ip
-route ... table N`), since testing several nodes of the *same* mesh on *one* test host puts every
-TUN interface on the same `/24` and the kernel can't otherwise tell them apart; a real deployment
-(separate machines) doesn't have this wrinkle.
+**The fix** (`main.go`'s `writeToTUN`): allocate the write buffer with the required header space
+and pass the matching offset, used by every DATA-delivery call site (`mesh.go`, `direct.go`)
+instead of calling `dev.Write` directly.
+
+**Genuine re-verification**, this time with the two kinds of false positive impossible — each node
+run inside its own Linux network namespace (`ip netns`), connected only by a veth pair to the host
+(where the relay runs); from inside one namespace, the other node's address is not locally known by
+any route at all, so a reply can only come from the tunnel actually carrying the packet:
+
+- **Relay, 2 nodes, isolated namespaces**: `ping` between the two nodes' TUN addresses, each run
+  from inside the *other* node's namespace — **0% loss, both directions**, genuinely through
+  TUN → encrypt → relay WebSocket → decrypt → TUN.
+- **Relay, full mesh, 3 nodes, isolated namespaces**: all three in separate namespaces, meshed
+  automatically; **all 6 directional pings (3 pairs × 2 directions) succeeded, 0% loss**, same
+  genuine isolation.
+- **Direct UDP P2P**: the handshake (now fragmented — see below) still completes correctly between
+  two namespaces; the ping specifically could not be re-run with full namespace isolation in this
+  environment (its Docker install sets the kernel's `FORWARD` chain to drop by default, and
+  granting the two test namespaces a route to each other through the host needs an iptables change
+  this session didn't have permission to make) — re-confirmed same-host only (not conclusive on its
+  own) that the fix doesn't break this path; it shares the exact same `writeToTUN` code the isolated
+  relay-mode tests did prove.
+
+What the bug did **not** touch, because none of it goes through a TUN device at all: the handshake
+math (`crypto_test.go` vs real `meshproto.py`), proof-of-possession round trip, fragment wire format
+(`fragment_test.go` vs real `oneqtunel.py`), NAT classification against a real STUN server, and the
+session-renewal/re-discovery *mechanisms* — each of those was, and remains, genuinely verified by
+direct function-level checks or log timestamps, independent of ping. What those earlier entries got
+wrong was specifically treating "ping succeeded" as proof that data was flowing — it wasn't yet.
+
+Earlier same-day entries in this section described forcing each ping through its own TUN device
+with policy routing (`ip rule`/`ip route ... table N`) instead of namespace isolation — that
+technique only disambiguates *which* local route a packet takes, it does not stop the "local"
+table from answering a locally-known address first, which is exactly the false positive above.
+Network-namespace isolation replaced it for that reason.
 
 ## What's implemented
 
@@ -111,6 +134,21 @@ TUN interface on the same `/24` and the kernel can't otherwise tell them apart; 
   — no NAT between a process and itself), mapped port matching the local port. The decision logic
   itself (`PredictDelta`/`DoubleNAT`/`CanPunch`) is unit-tested against worked examples from
   `oneqnat.py`'s own logic, traced through by hand.
+- **Opportunistic direct data path for relay-mode peers** (`mesh.go`'s `sendData`/`directRecvLoop`,
+  `main.go`'s `classifyOwnNAT`/`UpdateEndpoints`): each node reports a reachable public endpoint
+  (if its NAT classification found one — `PublicEndpoint()`, same rule as `oneqnat.py`'s) back to
+  the relay, and reads peers' reported endpoints from `GET /v1/c/{comm}/nodes`. The handshake still
+  always goes over the relay; once it's done, DATA is sent to a peer's candidate address as a probe
+  alongside the relay copy, switching to sending only that way once a real decrypted packet actually
+  comes back over it (falling back to relay + re-probing if that goes quiet for `DIRECT_STALE`,
+  75s). **Verified only up to the candidate exchange itself**, genuinely isolated (two nodes in
+  separate network namespaces correctly learn each other's address via the relay — the
+  `direct-path candidate`/`learned direct-path candidate` log lines); actual confirmed delivery
+  over that path (the `direct path confirmed` log line) has not been observed in any test free of
+  either the TUN-write bug above (pre-fix) or same-host kernel short-circuit — the namespace test
+  that would prove it needs the two node namespaces routed to *each other* through the host, which
+  this environment's Docker install blocks by default (`FORWARD` chain DROP) and this session
+  didn't have permission to change. Treat this one piece as implemented but unconfirmed.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
@@ -119,13 +157,10 @@ for all of this)
   which flags are given, not negotiated/attempted per peer.
 - IPv6: not actually a gap for this project — `meshdb.create_community` only accepts IPv4 subnets,
   so a mesh's own traffic is always IPv4; `mesh.go`'s `ipv4Dst` matches that.
-- **Using** the NAT classification above: nothing feeds it into the mesh yet — no candidate
-  gathering, no hole punching (`T_PUNCH`), no automatically sending a measured `nat` field on
-  `PUT .../nodes/{nid}` (the relay already accepts and stores one, see `server-go/README.md`), no
-  port mapping (`oneqportmap.py`'s PCP/NAT-PMP/UPnP — not ported at all), roaming (the peer's
-  address changing). `nat.go`'s classifier is a correct, verified building block, not yet wired to
-  anything; direct mode still needs its one fixed peer address to work and has no fallback to relay
-  if that breaks.
+- No hole punching beyond the opportunistic probe described above (`T_PUNCH`), no port mapping
+  (`oneqportmap.py`'s PCP/NAT-PMP/UPnP — not ported at all), no roaming (the peer's address
+  changing after the mesh started). Direct mode (the two-instance, non-relay mode) still needs its
+  one fixed peer address to work and has no fallback to relay if that breaks.
 - macOS/Windows TUN interface configuration is implemented (see above) but **untested** — no
   macOS/Windows host was exercised for this session's change, only read against the common
   `ifconfig utunN`/`netsh interface ip` patterns; `client/core/src/routes_os.rs` remains the

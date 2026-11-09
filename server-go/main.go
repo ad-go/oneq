@@ -206,6 +206,11 @@ func main() {
 
 	popSecret := popServerKey(secret) // same shared secret as tokens/federation/admin — see pop.go's header
 
+	var stunCfg *stunInfo
+	if *stunPort != 0 {
+		stunCfg = &stunInfo{Port: *stunPort, AltPort: *stunPort + 1, ChangePort: *stunPort + 2}
+	}
+
 	fl := newFedLinks()
 	reg := newRegistry()
 	guard := newLoginGuard()
@@ -213,7 +218,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/login", rateLimited(rl, handleLogin(auth, guard)))
 	mux.HandleFunc("/v1/relay", handleRelay(reg, fl, auth))
-	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(store, popSecret, *requirePoP))))
+	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(store, popSecret, *requirePoP, stunCfg))))
 	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg, *origin))))
 	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(store))))
 	mux.HandleFunc("POST /v1/c/{comm}/nodes/{nid}/challenge", rateLimited(rl, requireAuth(auth, handleChallenge(popSecret))))

@@ -235,6 +235,21 @@ type NatInfo struct {
 	CGNAT     bool
 }
 
+// PublicEndpoint mirrors oneqnat.NatInfo.public_endpoint: the address other nodes can try, or ""
+// for a symmetric NAT (the port changes with the destination, so a learned mapping is useless) or
+// anything else not known to be reusable.
+func (i NatInfo) PublicEndpoint() string {
+	if i.Mapped == nil {
+		return ""
+	}
+	switch i.Type {
+	case "open", "cone", "port-restricted":
+		return i.Mapped.String()
+	default:
+		return ""
+	}
+}
+
 // ClassifyNAT mirrors oneqnat.classify: three STUN transactions (to main, to alt, to main with
 // CHANGE-REQUEST) tell apart open/cone/port-restricted/symmetric, same decision tree as the real
 // Python node, verified in nat_test.go against the real oneqnat.classify.
@@ -375,6 +390,63 @@ func CanPunch(a, b string, aPred, bPred, aCGNAT, bCGNAT bool) bool {
 		}
 	}
 	return ok
+}
+
+// classifyOwnNAT drives ClassifyNAT over conn, which the caller keeps owning afterward (for the
+// mesh's direct data path, mesh.go) — a short-lived reader goroutine handles the classification
+// exchange and is fully stopped (confirmed via readerDone) before this returns, so there's no
+// race with whatever the caller reads from conn next.
+func classifyOwnNAT(conn *net.UDPConn, relayHost string, stun *relayStunInfo) (NatInfo, error) {
+	ips, err := net.LookupIP(relayHost)
+	if err != nil || len(ips) == 0 {
+		return NatInfo{}, fmt.Errorf("resolve %s: %w", relayHost, err)
+	}
+	ip := ips[0].String()
+
+	probe, err := net.Dial("udp4", net.JoinHostPort(ip, "9"))
+	if err != nil {
+		return NatInfo{}, fmt.Errorf("determine local address: %w", err)
+	}
+	localIP := probe.LocalAddr().(*net.UDPAddr).IP.String()
+	localPort := conn.LocalAddr().(*net.UDPAddr).Port
+	probe.Close()
+
+	prober := NewNatProber(func(data []byte, addr *net.UDPAddr) error {
+		_, err := conn.WriteToUDP(data, addr)
+		return err
+	})
+	stopReading := make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		buf := make([]byte, 512)
+		for {
+			select {
+			case <-stopReading:
+				return
+			default:
+			}
+			conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			n, from, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				continue // timeout (expected) or a transient error; loop back and check stopReading
+			}
+			if isStun(buf[:n]) {
+				prober.Feed(buf[:n], from)
+			}
+		}
+	}()
+
+	main := natAddr{ip, stun.Port}
+	alt := natAddr{ip, stun.AltPort}
+	local := natAddr{localIP, localPort}
+	third := natAddr{ip, stun.ChangePort}
+	info := ClassifyNAT(prober, main, alt, &local, &third)
+
+	close(stopReading)
+	<-readerDone
+	conn.SetReadDeadline(time.Time{}) // clear before handing the socket to the next (long-running) reader
+	return info, nil
 }
 
 // runNatCheck mirrors oneqnode.py's nat_check CLI / the Rust client's natcheck example: measure
