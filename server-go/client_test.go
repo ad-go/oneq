@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,10 +13,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func dial(t *testing.T, wsURL, comm, node string) *websocket.Conn {
+func dial(t *testing.T, wsURL, comm, node, token string) *websocket.Conn {
 	t.Helper()
 	u := wsURL + "?comm=" + comm + "&node=" + node
-	c, _, err := websocket.DefaultDialer.Dial(u, nil)
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	c, _, err := websocket.DefaultDialer.Dial(u, header)
 	if err != nil {
 		t.Fatalf("dial %s: %v", node, err)
 	}
@@ -23,18 +25,37 @@ func dial(t *testing.T, wsURL, comm, node string) *websocket.Conn {
 }
 
 func TestRelayDeliversFrame(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "test.db"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	secret, err := store.FederationSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := newAuthStore(secret, store)
+	comm := "oneqtest"
+	if err := auth.addUser(comm, "alice", "password123", "user"); err != nil {
+		t.Fatal(err)
+	}
+	token, ok := auth.login(comm, "alice", "password123")
+	if !ok {
+		t.Fatal("test login failed")
+	}
+
 	reg := newRegistry()
-	srv := httptest.NewServer(http.HandlerFunc(handleRelay(reg, nil)))
+	srv := httptest.NewServer(http.HandlerFunc(handleRelay(reg, nil, auth)))
 	defer srv.Close()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
 
 	nodeA := "11111111111111111111111111111111"[:32]
 	nodeB := "22222222222222222222222222222222"[:32]
-	comm := "oneqtest"
 
-	connA := dial(t, wsURL, comm, nodeA)
+	connA := dial(t, wsURL, comm, nodeA, token)
 	defer connA.Close()
-	connB := dial(t, wsURL, comm, nodeB)
+	connB := dial(t, wsURL, comm, nodeB, token)
 	defer connB.Close()
 
 	time.Sleep(100 * time.Millisecond) // let both registrations land

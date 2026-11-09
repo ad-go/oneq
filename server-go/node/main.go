@@ -1,8 +1,11 @@
 // oneqnode-go: a minimal tunmesh-pq/v2 node (see crypto.go) with a real TUN interface, proving the
 // full data path — not just the handshake math verified in crypto_test.go, but actual IP packets
-// (a real `ping`) flowing TUN -> encrypt -> UDP -> decrypt -> TUN between two instances. Direct
-// point-to-point only (peer address and public key given on the command line / a file): no relay
-// registration, no NAT traversal, no STUN client, no re-handshake, no roaming. See README.md.
+// (a real `ping`) flowing TUN -> encrypt -> transport -> decrypt -> TUN between two instances.
+// Two transports (transport.go): direct UDP P2P (peer address and public key given on the command
+// line / a file), or via a relay's /v1/relay WebSocket (2026-11-09: relayclient.go logs in,
+// registers this node's key for an address, and looks up the peer's public key by node id — no more
+// manual key exchange when a relay is available). Still missing either way: NAT traversal/STUN
+// client, fragmentation, re-handshake, roaming. See README.md.
 package main
 
 import (
@@ -11,11 +14,13 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"golang.zx2c4.com/wireguard/tun"
 )
 
@@ -50,14 +55,25 @@ func readPeerPub(path string) ([]byte, error) {
 
 func main() {
 	ifname := flag.String("ifname", "oneq0", "TUN interface name")
-	tunCIDR := flag.String("tun-ip", "", "address to assign the TUN interface, e.g. 10.10.0.1/24 (required)")
-	listen := flag.String("listen", "0.0.0.0:51820", "UDP listen address")
-	peerAddr := flag.String("peer", "", "peer's UDP address, e.g. 127.0.0.1:51821 (required)")
+	tunCIDR := flag.String("tun-ip", "", "address to assign the TUN interface, e.g. 10.10.0.1/24 (required, unless -relay-url allocates one — not yet wired to the TUN config, see README.md)")
 	keyFile := flag.String("key-file", "node.key", "this node's identity (generated on first run; peer pub written to <key-file>.pub)")
-	peerPubFile := flag.String("peer-pub-file", "", "path to the peer's public key (its <key-file>.pub) (required)")
 	initiate := flag.Bool("initiate", false, "send the first INIT instead of waiting for one (exactly one side must set this)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	genKeyOnly := flag.Bool("genkey-only", false, "write -key-file (and its .pub) and exit, without needing -tun-ip/-peer/-peer-pub-file")
+	genKeyOnly := flag.Bool("genkey-only", false, "write -key-file (and its .pub) and exit, without needing -tun-ip/peer/relay flags")
+
+	// direct P2P mode
+	listen := flag.String("listen", "0.0.0.0:51820", "UDP listen address (direct mode)")
+	peerAddr := flag.String("peer", "", "peer's UDP address, e.g. 127.0.0.1:51821 (direct mode)")
+	peerPubFile := flag.String("peer-pub-file", "", "path to the peer's public key, its <key-file>.pub (direct mode)")
+
+	// via-relay mode
+	relayURL := flag.String("relay-url", "", "a server-go relay's base URL, e.g. http://127.0.0.1:8088 (enables relay mode instead of direct)")
+	community := flag.String("community", "oneq", "community name (relay mode)")
+	user := flag.String("user", "", "relay account username (relay mode)")
+	passwordFile := flag.String("password-file", "", "file containing the relay account password (relay mode; never pass a password on the command line)")
+	peerNodeID := flag.String("peer-node-id", "", "32 hex chars: the node id of the peer to reach (relay mode)")
+	name := flag.String("name", "", "name to register this node under (relay mode; default: hostname)")
+
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("oneqnode-go " + Version)
@@ -72,18 +88,96 @@ func main() {
 	if *genKeyOnly {
 		return
 	}
-	if *tunCIDR == "" || *peerAddr == "" || *peerPubFile == "" {
-		log.Fatal("usage: -tun-ip, -peer and -peer-pub-file are required")
+
+	var tr transport
+	var peerPub []byte
+	var allocatedIP string // non-empty only in relay mode, where the relay assigns the address
+
+	switch {
+	case *relayURL != "":
+		if *user == "" || *passwordFile == "" || *peerNodeID == "" {
+			log.Fatal("relay mode needs -user, -password-file and -peer-node-id")
+		}
+		peerID, err := parseNodeIDHex(*peerNodeID)
+		if err != nil {
+			log.Fatalf("-peer-node-id: %v", err)
+		}
+		pwBytes, err := os.ReadFile(*passwordFile)
+		if err != nil {
+			log.Fatalf("password file: %v", err)
+		}
+		rc, err := dialRelayClient(*relayURL, *community, *user, strings.TrimSpace(string(pwBytes)))
+		if err != nil {
+			log.Fatalf("relay login: %v", err)
+		}
+		label := *name
+		if label == "" {
+			label, _ = os.Hostname()
+		}
+		allocatedIP, err = rc.RegisterNode(*community, hexID(me.NodeID()), me.Pub, label)
+		if err != nil {
+			log.Fatalf("relay register: %v", err)
+		}
+		log.Printf("registered with relay, allocated %s", allocatedIP)
+		// the peer may not have registered yet (both sides typically start around the same time):
+		// retry the lookup instead of failing immediately.
+		for tries := 0; ; tries++ {
+			peerPub, err = rc.LookupPeer(*community, *peerNodeID)
+			if err == nil {
+				break
+			}
+			if tries >= 14 {
+				log.Fatalf("relay lookup peer: %v (gave up after retrying)", err)
+			}
+			time.Sleep(time.Second)
+		}
+		log.Printf("peer node_id %x resolved via relay", peerID)
+
+		header := http.Header{"Authorization": {"Bearer " + rc.token}}
+		ws, _, err := websocket.DefaultDialer.Dial(rc.wsURL(*community, hexID(me.NodeID())), header)
+		if err != nil {
+			log.Fatalf("relay connect: %v", err)
+		}
+		log.Printf("connected to relay %s", *relayURL)
+		tr = &relayTransport{ws: ws, peerID: peerID}
+		tunCIDR2 := *tunCIDR
+		if tunCIDR2 == "" {
+			tunCIDR2 = allocatedIP + "/24" // TODO: use the community's real prefix, not a hardcoded /24 — see README.md
+		}
+		tunCIDR = &tunCIDR2
+
+	case *peerAddr != "" && *peerPubFile != "":
+		var err error
+		peerPub, err = readPeerPub(*peerPubFile)
+		if err != nil {
+			log.Fatalf("peer pub: %v", err)
+		}
+		if len(peerPub) != pubLen {
+			log.Fatalf("peer pub: expected %d bytes, got %d", pubLen, len(peerPub))
+		}
+		log.Printf("peer node_id %x", NodeID(peerPub))
+		udpAddr, err := net.ResolveUDPAddr("udp", *listen)
+		if err != nil {
+			log.Fatal(err)
+		}
+		conn, err := net.ListenUDP("udp", udpAddr)
+		if err != nil {
+			log.Fatalf("UDP listen %s: %v", *listen, err)
+		}
+		remote, err := net.ResolveUDPAddr("udp", *peerAddr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("UDP %s <-> peer %s", conn.LocalAddr(), remote)
+		tr = &udpTransport{conn: conn, remote: remote}
+
+	default:
+		log.Fatal("usage: either (-peer and -peer-pub-file) for direct mode, or (-relay-url, -user, -password-file, -peer-node-id) for relay mode")
 	}
 
-	peerPub, err := readPeerPub(*peerPubFile)
-	if err != nil {
-		log.Fatalf("peer pub: %v", err)
+	if *tunCIDR == "" {
+		log.Fatal("-tun-ip is required (or relay mode must have allocated an address)")
 	}
-	if len(peerPub) != pubLen {
-		log.Fatalf("peer pub: expected %d bytes, got %d", pubLen, len(peerPub))
-	}
-	log.Printf("peer node_id %x", NodeID(peerPub))
 
 	dev, err := tun.CreateTUN(*ifname, 1220)
 	if err != nil {
@@ -95,70 +189,58 @@ func main() {
 		log.Fatalf("configure %s: %v", realName, err)
 	}
 
-	udpAddr, err := net.ResolveUDPAddr("udp", *listen)
-	if err != nil {
-		log.Fatal(err)
-	}
-	conn, err := net.ListenUDP("udp", udpAddr)
-	if err != nil {
-		log.Fatalf("UDP listen %s: %v", *listen, err)
-	}
-	remote, err := net.ResolveUDPAddr("udp", *peerAddr)
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("UDP %s <-> peer %s", conn.LocalAddr(), remote)
-
-	sess := handshake(me, peerPub, conn, remote, *initiate)
+	sess := handshake(me, peerPub, tr, *initiate, *relayURL != "")
 	log.Printf("session established (local idx %d, remote idx %d)", sess.LocalIdx, sess.RemoteIdx)
 
-	go pumpTunToUDP(dev, conn, remote, sess)
-	pumpUDPToTun(dev, conn, sess)
+	go pumpTunToWire(dev, tr, sess)
+	pumpWireToTun(dev, tr, sess)
 }
 
-// handshake blocks until a session is established: the initiator sends INIT and retries until a
-// matching RESP arrives; the responder waits for an INIT and answers it. Direct P2P only (no relay,
-// no third-party STUN/NAT help) — fine for two reachable UDP endpoints, which is the whole point of
-// this prototype (see the file header).
-func handshake(me *Identity, peerPub []byte, conn *net.UDPConn, remote *net.UDPAddr, initiate bool) *MSession {
+func hexID(b []byte) string {
+	const hexdigits = "0123456789abcdef"
+	out := make([]byte, len(b)*2)
+	for i, c := range b {
+		out[i*2] = hexdigits[c>>4]
+		out[i*2+1] = hexdigits[c&0xf]
+	}
+	return string(out)
+}
+
+// handshake blocks until a session is established. Direct mode needs the peer's public key (no
+// relay to resolve it from); relay mode's responder side doesn't strictly need it since the relay
+// already authenticated both ends, but InitConsume still checks the claimed node id against it, so
+// callers in relay mode should look it up too (main() does, via relayClient.LookupPeer) — the
+// `viaRelay` flag here only affects logging, both paths use the same handshake/transport code.
+func handshake(me *Identity, peerPub []byte, tr transport, initiate, viaRelay bool) *MSession {
 	myIdx := uint32(1)
-	buf := make([]byte, initLen+64) // INIT_LEN (2349) is the largest handshake message; a 2048 buffer truncates it
 	if initiate {
 		msg, st, err := InitCreate(me, peerPub, myIdx, 0)
 		if err != nil {
 			log.Fatalf("InitCreate: %v", err)
 		}
 		for {
-			if _, err := conn.WriteToUDP(msg, remote); err != nil {
+			if err := tr.Send(msg); err != nil {
 				log.Fatalf("send INIT: %v", err)
 			}
-			conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-			n, from, err := conn.ReadFromUDP(buf)
+			data, err := recvWithTimeout(tr, 2*time.Second)
 			if err != nil {
 				log.Printf("waiting for RESP: %v, retrying", err)
 				continue
 			}
-			if from.String() != remote.String() {
-				continue
-			}
-			sendKey, recvKey, peerIdx, err := RespConsume(me, st, buf[:n])
+			sendKey, recvKey, peerIdx, err := RespConsume(me, st, data)
 			if err != nil {
 				log.Printf("bad RESP (%v), retrying", err)
 				continue
 			}
-			conn.SetReadDeadline(time.Time{})
 			return NewMSession(sendKey, recvKey, true, myIdx, peerIdx)
 		}
 	}
 	for {
-		n, from, err := conn.ReadFromUDP(buf)
+		data, err := tr.Recv()
 		if err != nil {
 			log.Fatalf("read: %v", err)
 		}
-		if from.String() != remote.String() {
-			continue
-		}
-		_, ck, h, E, ek, senderIdx, err := InitConsume(me, peerPub, buf[:n])
+		_, ck, h, E, ek, senderIdx, err := InitConsume(me, peerPub, data)
 		if err != nil {
 			continue // not a (valid) INIT yet; keep waiting
 		}
@@ -166,17 +248,39 @@ func handshake(me *Identity, peerPub []byte, conn *net.UDPConn, remote *net.UDPA
 		if err != nil {
 			log.Fatalf("RespCreate: %v", err)
 		}
-		if _, err := conn.WriteToUDP(msg, remote); err != nil {
+		if err := tr.Send(msg); err != nil {
 			log.Fatalf("send RESP: %v", err)
 		}
 		return NewMSession(sendKey, recvKey, false, myIdx, senderIdx)
 	}
 }
 
-func pumpTunToUDP(dev tun.Device, conn *net.UDPConn, remote *net.UDPAddr, sess *MSession) {
+// recvWithTimeout is used only by the initiator's retry loop; UDP has a native read deadline,
+// relay (WebSocket) connections get one set per call since gorilla/websocket shares one deadline
+// mechanism via SetReadDeadline on the underlying conn, which relayTransport doesn't expose
+// directly — simplest correct approach is a goroutine+channel race against a timer.
+func recvWithTimeout(tr transport, d time.Duration) ([]byte, error) {
+	type result struct {
+		data []byte
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		data, err := tr.Recv()
+		ch <- result{data, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.data, r.err
+	case <-time.After(d):
+		return nil, fmt.Errorf("timeout")
+	}
+}
+
+func pumpTunToWire(dev tun.Device, tr transport, sess *MSession) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Fatalf("pumpTunToUDP panic: %v", r)
+			log.Fatalf("pumpTunToWire panic: %v", r)
 		}
 	}()
 	bufs := [][]byte{make([]byte, 2048)}
@@ -194,21 +298,20 @@ func pumpTunToUDP(dev tun.Device, conn *net.UDPConn, remote *net.UDPAddr, sess *
 			log.Printf("encrypt: %v (session likely expired)", err)
 			continue
 		}
-		if _, err := conn.WriteToUDP(pkt, remote); err != nil {
-			log.Printf("UDP send: %v", err)
+		if err := tr.Send(pkt); err != nil {
+			log.Printf("send: %v", err)
 		}
 	}
 }
 
-func pumpUDPToTun(dev tun.Device, conn *net.UDPConn, sess *MSession) {
-	buf := make([]byte, 2048)
+func pumpWireToTun(dev tun.Device, tr transport, sess *MSession) {
 	bufs := [][]byte{nil}
 	for {
-		n, _, err := conn.ReadFromUDP(buf)
+		data, err := tr.Recv()
 		if err != nil {
-			log.Fatalf("UDP read: %v", err)
+			log.Fatalf("recv: %v", err)
 		}
-		pt := sess.Decrypt(buf[:n])
+		pt := sess.Decrypt(data)
 		if pt == nil {
 			continue
 		}

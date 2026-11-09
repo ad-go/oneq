@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,28 +13,46 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// startRelay boots a full relay (relay+fed) on a random local port and returns its base http:// URL.
-func startRelay(t *testing.T, origin string, secret []byte) (url string, reg *registry, fl *fedLinks) {
+// startRelay boots a full relay (relay+fed) on a random local port and returns its base http:// URL,
+// plus a token already valid for community "oneq" on this instance (each has its own user database,
+// so each needs its own token — real federation shares a user store across instances, which this
+// prototype doesn't do yet, see fed.go's header).
+func startRelay(t *testing.T, origin string, secret []byte) (url string, reg *registry, fl *fedLinks, token string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "test.db"), filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	auth := newAuthStore(secret, store)
+	if err := auth.addUser("oneq", "alice", "password123", "user"); err != nil {
+		t.Fatal(err)
+	}
+	token, ok := auth.login("oneq", "alice", "password123")
+	if !ok {
+		t.Fatal("test login failed")
+	}
+
 	reg = newRegistry()
 	fl = newFedLinks()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/relay", handleRelay(reg, fl))
+	mux.HandleFunc("/v1/relay", handleRelay(reg, fl, auth))
 	mux.HandleFunc("/fed/v1/relay", handleFedAccept(origin, secret, fl, reg))
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
-	return "http://" + ln.Addr().String(), reg, fl
+	return "http://" + ln.Addr().String(), reg, fl, token
 }
 
 func TestFederationDeliversAcrossTwoRelays(t *testing.T) {
 	secret := bytes.Repeat([]byte{0x42}, 32)
-	urlA, _, _ := startRelay(t, "A", secret)
-	urlB, regB, flB := startRelay(t, "B", secret)
+	urlA, _, _, tokenA := startRelay(t, "A", secret)
+	urlB, regB, flB, tokenB := startRelay(t, "B", secret)
 
 	// B dials out to A (A accepts inbound federation links; this mirrors x/y/z each dialing its peers).
 	go func() {
@@ -63,12 +82,12 @@ func TestFederationDeliversAcrossTwoRelays(t *testing.T) {
 
 	wsA := "ws" + strings.TrimPrefix(urlA, "http") + "/v1/relay?comm=" + comm + "&node=" + nodeOnA
 	wsB := "ws" + strings.TrimPrefix(urlB, "http") + "/v1/relay?comm=" + comm + "&node=" + nodeOnB
-	connA, _, err := websocket.DefaultDialer.Dial(wsA, nil)
+	connA, _, err := websocket.DefaultDialer.Dial(wsA, http.Header{"Authorization": {"Bearer " + tokenA}})
 	if err != nil {
 		t.Fatalf("dial node on A: %v", err)
 	}
 	defer connA.Close()
-	connB, _, err := websocket.DefaultDialer.Dial(wsB, nil)
+	connB, _, err := websocket.DefaultDialer.Dial(wsB, http.Header{"Authorization": {"Bearer " + tokenB}})
 	if err != nil {
 		t.Fatalf("dial node on B: %v", err)
 	}

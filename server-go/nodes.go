@@ -164,7 +164,7 @@ func handleListNodes(store *Store, reg *registry) http.HandlerFunc {
 		for id, r := range nodes {
 			online := reg.get(comm+"/"+id) != nil
 			out = append(out, map[string]any{
-				"id": id, "ip": r.IP, "mac": r.MAC, "name": r.Name, "online": online,
+				"id": id, "pub": r.Pub, "ip": r.IP, "mac": r.MAC, "name": r.Name, "online": online,
 			})
 		}
 		w.Header().Set("Content-Type", "application/json")

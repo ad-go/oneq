@@ -68,13 +68,28 @@ func (r *registry) listComm(comm string) []string {
 }
 
 // mirrors oneqrelay.py h_relay: GET /v1/relay?comm=X&node=HEX32 (32 hex chars = 16-byte node id)
-func handleRelay(reg *registry, fl *fedLinks) http.HandlerFunc {
+func handleRelay(reg *registry, fl *fedLinks, auth *authStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.URL.Query().Get("comm")
 		node := req.URL.Query().Get("node")
 		raw, err := hex.DecodeString(node)
 		if err != nil || len(raw) != 16 || comm == "" {
 			http.Error(w, "bad comm/node", http.StatusBadRequest)
+			return
+		}
+		// mirrors oneqrelay.py h_relay's claims(request, comm): a valid bearer token for this community.
+		bearer := req.Header.Get("Authorization")
+		if !strings.HasPrefix(bearer, "Bearer ") {
+			http.Error(w, "invalid or expired token", http.StatusUnauthorized)
+			return
+		}
+		c := auth.authenticate(strings.TrimSpace(bearer[7:]))
+		if c == nil {
+			http.Error(w, "invalid or expired token", http.StatusUnauthorized)
+			return
+		}
+		if c.Comm != comm {
+			http.Error(w, "token is for another community", http.StatusForbidden)
 			return
 		}
 		conn, err := upgrader.Upgrade(w, req, nil)
@@ -191,7 +206,7 @@ func main() {
 	rl := newHTTPRateLimiter()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/login", rateLimited(rl, handleLogin(auth, guard)))
-	mux.HandleFunc("/v1/relay", handleRelay(reg, fl))
+	mux.HandleFunc("/v1/relay", handleRelay(reg, fl, auth))
 	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(store))))
 	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg))))
 	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(store))))
