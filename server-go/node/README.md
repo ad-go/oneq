@@ -239,10 +239,20 @@ request/reply frame is switched across like any other frame.
 real `server-go` relay in between)**: both nodes' TAP interfaces came up with distinct, correctly
 `ip link`-assigned MACs; a real `ping` in both directions succeeded, 0% loss — the first real
 confirmation that frames (not just the handshake) survive this node's full TAP/L2 path end to end.
-**Not yet re-verified against real Python/Rust infrastructure** — that was Go-to-Go again, same as
-every test before the L2 gap was found; the next dock3 attempt is what actually closes this out.
+**Re-verified against real infrastructure the same day — and this is the real closing-out of the
+whole day's dock3 investigation.** Rebuilt and reinstalled on dock3, registering fresh against the
+real `x.1q.ro` relay. Real `session established` against real Python/Rust peers (as before), and
+this time — with TAP/L2 instead of TUN/L3 — a real `ping` actually succeeded: **10 of 11 other real
+community members reachable, 0% loss** (`z`, `x`/dock1, `n`, `m` — the NAT/exit-node gateway,
+specifically, after a slightly longer ARP settle time — `y`, `dock2`, `mac`, `windows`, `dev`, and
+`android` over a real LTE connection, 20-110ms RTT). The one that never answered (`i`,
+`10.10.0.254`) never completed a handshake either, on any attempt — consistent with simply being
+offline, not a reachability bug. The user then had dock3's cutover made permanent:
+`systemctl enable oneqnode-go.service`, `systemctl disable oneqclient.service` — the Rust client's
+binary and config are untouched on disk for an instant rollback, but dock3 now boots into this
+node by default.
 
-## Installed on real infrastructure, 2026-11-09: z (relay) succeeded, dock3 (node) rolled back twice
+## Installed on real infrastructure, 2026-11-09: both z's relay and dock3's node, permanently
 
 With the user's explicit go-ahead, this node and `server-go`'s relay were installed as a real
 replacement on the project's actual `z`/`dock3` hosts — not a drill. **z's relay swap is live and
@@ -252,7 +262,8 @@ federation links with the real `x`/`y` relays came up both directions immediatel
 Python mesh node reconnected and re-established real sessions with its peers automatically. Verified
 through the real public `https://z.1q.ro` endpoint, not just internally.
 
-**dock3's node swap was attempted and rolled back.** `oneqclient.service` (Rust) was stopped and
+**dock3's node swap took several attempts, each rolled back, before succeeding for good (see the
+very end of this section).** `oneqclient.service` (Rust) was stopped and
 this node started in its place, registering against the real `x.1q.ro` relay. Two real gaps were
 found and fixed in the process — proof of possession (above) and presence refresh (above) — after
 which the node correctly showed `"online": true` to a real Python relay. But no real peer (the
