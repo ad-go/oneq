@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -162,12 +163,33 @@ func main() {
 	requirePoP := flag.Bool("require-pop", false, "every node registration must prove possession of its private key (pop.go)")
 	tlsCert := flag.String("tls-cert", "", "PEM certificate file: serves HTTPS (post-quantum-only, see tls.go) instead of plain HTTP when this and -tls-key are both given")
 	tlsKey := flag.String("tls-key", "", "PEM private key file matching -tls-cert")
+	logFile := flag.String("log-file", "", "append log output to this file instead of stderr — a Windows service has no console to see stderr on")
+	installWinService := flag.Bool("install-windows-service", false, "Windows only, needs an elevated/Administrator shell: install this relay as an auto-start Windows service, with the same flags given here minus this one, then exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("oneqrelay-go " + Version)
 		return
 	}
+	if *logFile != "" {
+		f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+		if err != nil {
+			log.Fatalf("-log-file: %v", err)
+		}
+		log.SetOutput(f)
+	}
+	if *installWinService {
+		if err := installWindowsServiceAndExit(); err != nil {
+			log.Fatalf("-install-windows-service: %v", err)
+		}
+		return
+	}
+	runAsServiceOrForeground(func() { runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community,
+		seedUser, stunPort, adminPassword, adminPasswordFile, adminTotp, adminTotpFile, requirePoP, tlsCert, tlsKey) })
+}
+
+func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community, seedUser *string, stunPort *int,
+	adminPassword, adminPasswordFile, adminTotp, adminTotpFile *string, requirePoP *bool, tlsCert, tlsKey *string) {
 	fedPeers := flag.Args() // positional args: base URLs of peer relays to dial out to, e.g. http://127.0.0.1:8089
 	log.Printf("oneqrelay-go %s starting", Version)
 

@@ -131,6 +131,21 @@ GOOS=linux   GOARCH=amd64 go build -o oneqrelay-go-linux .   # or darwin/amd64, 
 - `-tls-cert`/`-tls-key`: serve HTTPS instead of plain HTTP, post-quantum-only TLS 1.3 matching
   `pqtls.py`/`pq_openssl.cnf` exactly (`tls.go`) — no fallback group, so a peer that doesn't offer
   X25519MLKEM768 gets a handshake failure. Both flags are needed together; omit both for plain HTTP.
+- `-log-file`: append log output to a file instead of stderr — needed on Windows once this is
+  running as a service (no console to see stderr on).
+- `-install-windows-service` (`service_windows.go`, Windows only, needs an elevated/Administrator
+  shell): registers this same executable as an auto-start Windows service
+  (`golang.org/x/sys/windows/svc/mgr`), with the same flags this call was given minus this one —
+  there's no separate `service install`/`service run` subcommand pair like the Rust client's; the
+  installed service just runs the ordinary startup path under `svc.Run` instead of directly
+  (`runAsServiceOrForeground`, detected via `svc.IsWindowsService`). `service_other.go` stubs both
+  out as errors on every other OS. Verified live: installed and started for real on a Windows PC
+  with `-secret-file`/`-db` pointed at a migrated copy of a real community's registry and secret
+  (same migration this project used for the real z/dock3 cutover) and `-origin windows-go` dialing
+  the real `x`/`y`/`z` relays — the service came up, federation links with all three came up
+  (log: `federation link with x/y/z`), and a login against the migrated registry worked (a wrong
+  password correctly 401'd, proving the migrated password hash parses, not just that the process
+  started).
 - With `-admin-password`, the admin page can also manage communities/users
   (`POST/PUT/DELETE /admin/api/communities`\|`/c/{comm}`\|`/c/{comm}/users[/{user}]`) and, with
   `-origin`, federation peers at runtime (`POST/DELETE /admin/api/federation/peers`) — see the table
