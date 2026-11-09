@@ -8,6 +8,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -21,8 +22,10 @@ type tapDevice struct {
 }
 
 // createTAP opens a new TAP interface (or attaches to a persistent one of the same name), mirroring
-// oneqnode.py's Tap.__init__: IFF_TAP|IFF_NO_PI, non-blocking.
-func createTAP(name string) (*tapDevice, error) {
+// oneqnode.py's Tap.__init__: IFF_TAP|IFF_NO_PI, non-blocking. mtu is unused here (configureTAP sets
+// it via "ip link set mtu" below, once the interface exists) — only the Windows/macOS TUN shim
+// (tap_tunshim.go) needs it at creation time.
+func createTAP(name string, mtu int) (*tapDevice, error) {
 	fd, err := unix.Open(cloneDevicePath, unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", cloneDevicePath, err)
@@ -63,9 +66,15 @@ func (t *tapDevice) Write(bufs [][]byte, offset int) (int, error) {
 
 func (t *tapDevice) Close() error { return t.file.Close() }
 
+// learnIPMAC is a no-op here: a real TAP device needs no IP->MAC directory of its own (the kernel's
+// own ARP handles that over the real Ethernet segment) — only the Windows/macOS TUN shim
+// (tap_tunshim.go) needs one, since it has no real L2 layer to ask.
+func (t *tapDevice) learnIPMAC(ip net.IP, mac []byte) {}
+
 // configureTAP mirrors oneqnode.py's configure_tap exactly: flush, down, set MAC, set MTU, add the
 // address, up — in that order (the MAC can't be changed while the interface is up).
-func configureTAP(name, mac, cidr string, mtu int) error {
+func (t *tapDevice) configureTAP(mac, cidr string, mtu int) error {
+	name := t.name
 	if err := run("ip", "addr", "flush", "dev", name); err != nil {
 		return err
 	}

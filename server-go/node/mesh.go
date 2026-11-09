@@ -150,6 +150,9 @@ func (mn *meshNode) addPeer(id, pub, mac []byte, ip net.IP, endpoint string) *pe
 		log.Printf("peer %s: direct-path candidate %s", idHex[:8], addr)
 	}
 	mn.mu.Unlock()
+	if ip != nil && len(mac) == 6 {
+		mn.dev.learnIPMAC(ip, mac) // no-op on real TAP (Linux) — only the Windows/macOS TUN shim needs it
+	}
 	if p.initiator {
 		mn.sendInit(p)
 	}

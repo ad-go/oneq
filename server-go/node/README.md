@@ -340,6 +340,55 @@ Verified live after both fixes: `m`, `n`, `x`, `y`, `z` all reachable from dock3
 loss, sustained (not just a lucky single attempt). All five now boot into this relay/node by
 default (`systemctl enable`); the Rust/Python originals are stopped and disabled, not removed.
 
+## Windows/macOS: a software TUN-to-L2 shim, not a real TAP driver (2026-11-09)
+
+Neither OS lets this project create a real L2/TAP adapter without a separately-installed,
+pre-signed third-party component: Windows needs OpenVPN's `tap-windows6` driver, macOS needs a
+kernel extension (deprecated, SIP-gated) — neither is something a Go program can bundle or build
+for itself. Investigating this turned up that **the project's own real Rust client already solves
+the exact same problem, in production, right now**: `client/core/src/l3.rs` opens an ordinary
+IP-only TUN device (Wintun on Windows, `utun` on macOS — both L3-only) and wraps/unwraps Ethernet
+headers in software around it, including answering ARP "who-has" requests for its own address
+locally, so a real TAP-based peer's kernel can find it exactly as it would find any other host on
+the segment. Confirmed live the same day: pings from the real Windows PC (10.10.0.105) and the real
+Mac (10.10.0.91) — both unmodified, already-running Rust clients — through `x`/`y`/`z`/`m`/`n`
+(all cut over to this Go relay/node earlier that day), 0% loss on every host.
+
+So the fix here is not a driver at all — it's porting `l3.rs`'s approach into this node, which
+needed no change to `mesh.go`/`direct.go` at all: both already consume `tapDevice.Read`/`Write` as
+full Ethernet frames, so the translation lives entirely inside the device itself.
+`tap_tunshim.go` (`windows || darwin`) wraps `golang.zx2c4.com/wireguard/tun`'s cross-platform
+`tun.Device` (already a dependency, used internally by `tap_linux.go`'s neighbor on every other
+OS) and:
+
+- `learnIPMAC` records each peer's IP→MAC from the relay's node list (`mesh.go`'s `addPeer` calls
+  it for every member) — mirrors `l3.rs`'s `Directory.set`; there is never a need to send our own
+  ARP request, since every mesh member's mapping is already known this way.
+- `ipToFrame` wraps an outgoing IPv4 packet from the OS in a 14-byte Ethernet header: a known
+  member's real MAC for unicast, the broadcast/multicast Ethernet address for those (which
+  `mesh.go`'s existing `pumpTunOut`/`floodFrame` then floods, same as any other TAP frame); an
+  unresolved unicast destination is dropped, matching `l3.rs`'s own `ip_to_frame` exactly (not
+  flooded blindly).
+- `frameIn` is the reverse direction: an IPv4 frame addressed to us (anti-spoofing checked the same
+  way `l3.rs`'s `may_source` does) is unwrapped and handed to the real OS TUN device; an ARP
+  who-has for our own address gets a reply **queued**, not answered directly — there is no real NIC
+  here for the OS to answer ARP on by itself, so the reply is picked up by the next `Read()` call
+  and goes back out through the mesh via the exact same dst-MAC routing as any OS-originated frame.
+- `configureTAP`'s OS-command half (`tap_tunshim_windows.go`/`tap_tunshim_darwin.go`) assigns the
+  address to the real Wintun/`utun` interface — `netsh interface ip set address` on Windows,
+  `ifconfig <name> inet <ip> <bcast> netmask <mask>` (point-to-point style) on macOS, matching what
+  the real Mac client's own `utun2` already shows (`inet 10.10.0.91 --> 10.10.0.255`).
+
+**Verified so far:** `go build`/`go vet`/`go test ./...` all clean, natively on Windows and
+cross-compiled for `linux/amd64` and `darwin/arm64`. `tap_tunshim_test.go` unit-tests the pure
+frame logic directly (no real adapter needed): known-peer unicast framing, unresolved-destination
+drop, broadcast flooding, ARP reply construction and the anti-spoof rejection of both an
+ARP request and an IPv4 packet claiming an unlearned source — all against a fake `tun.Device`, 7/7
+passing. **Not verified:** actually running this node for real against the production relays on
+Windows or the Mac — doing that would mean standing up a second identity/IP alongside the
+already-running, already-verified-stable Rust client on those same machines, a real deployment
+decision left to the user rather than made here.
+
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
 
@@ -351,10 +400,16 @@ for all of this)
   (`oneqportmap.py`'s PCP/NAT-PMP/UPnP — not ported at all), no roaming (the peer's address
   changing after the mesh started). Direct mode (the two-instance, non-relay mode) still needs its
   one fixed peer address to work and has no fallback to relay if that breaks.
-- TAP on macOS or Windows: `tap_other.go` fails clearly with "not yet implemented" rather than
-  attempting something fragile — macOS needs a kernel extension and Windows a signed driver
-  (`tap-windows6` or similar), neither bundled by this project. `client/core/src/routes_os.rs`
-  remains the project's actual, tested cross-platform (TUN-based, Rust) reference.
+- Real TAP on macOS or Windows: still nobody's — see the new section below for what this node does
+  there instead (a software shim, not a real driver). `tap_other.go` (now scoped to freebsd/openbsd/
+  etc.) fails clearly with "not implemented" rather than attempting something fragile.
+- The Windows/macOS TUN shim's gateway/routed-network case (`l3.rs`'s `Route`/`gateway_for`): not
+  ported — an IP outside the directly-known mesh members is simply dropped, matching `l3.rs`'s own
+  behavior for an unresolved destination (no gateway/route support exists anywhere else in this Go
+  node either, so this isn't a new gap). Also not ported: the shim's direct mode (`-peer`/`-listen`)
+  support — direct mode never learns the peer's IP (there's no registry to learn it from, and no
+  flag for it), so the shim can't resolve it and drops all its traffic; only relay mode is usable on
+  Windows/macOS today.
 - `mac_table` (dynamic MAC learning for a host bridged behind a mesh member, mirroring
   `oneqnode.py`'s) and any ARP-proxy logic — not ported; this node is a pure L2 switch between
   known mesh members only, same as the real one for that case, see `mesh.go`'s file header.

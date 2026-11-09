@@ -444,13 +444,13 @@ func writeToTAP(dev *tapDevice, frame []byte) error {
 // createAndConfigureTAP creates the TAP interface and assigns it the relay-allocated MAC and
 // address, mirroring oneqnode.py's Tap + configure_tap exactly (see tap_linux.go/tap_other.go).
 func createAndConfigureTAP(ifname, mac, cidr string, mtu int) *tapDevice {
-	dev, err := createTAP(ifname)
+	dev, err := createTAP(ifname, mtu)
 	if err != nil {
 		log.Fatalf("create TAP %s: %v (needs root/administrator)", ifname, err)
 	}
 	realName, _ := dev.Name()
 	log.Printf("TAP interface %s created", realName)
-	if err := configureTAP(realName, mac, cidr, mtu); err != nil {
+	if err := dev.configureTAP(mac, cidr, mtu); err != nil {
 		log.Fatalf("configure %s: %v", realName, err)
 	}
 	return dev
