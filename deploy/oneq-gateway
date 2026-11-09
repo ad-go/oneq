@@ -1,0 +1,49 @@
+#!/bin/sh
+# oneq gateway: members of the mesh (the community subnet) reach a private network through this node, with NAT.
+# Only that network is forwarded; the mesh gets nothing else out of this node. Idempotent. `oneq-gateway start|stop`.
+# Announce the network to the members: oneqrelay admin route-add oneq 192.168.16.0/24 NODE   (members need accept_routes)
+# IN (the oneq interface) and OUT (the interface toward NET) are auto-detected; override with ONEQ_GATEWAY_IN/OUT.
+MESH=${ONEQ_GATEWAY_MESH:-10.10.0.0/24}
+NET=${ONEQ_GATEWAY_NET:-192.168.16.0/24}
+
+# The oneq interface = the one holding an address inside MESH (e.g. oneq-oneq with 10.10.0.x).
+mesh_iface() {
+    pfx=$(echo "${MESH%/*}" | sed 's/\.[0-9]*$//')   # 10.10.0.0/24 -> 10.10.0
+    ip -o -4 addr show 2>/dev/null | awk -v p="^${pfx}\\." '$4 ~ p {print $2; exit}'
+}
+# The egress interface toward NET = the device the route to NET uses (e.g. eth1 for a LAN).
+net_iface() {
+    base=${NET%/*}
+    probe=$(echo "$base" | awk -F. '{printf "%s.%s.%s.%d",$1,$2,$3,($4+1)}')   # 192.168.16.0 -> 192.168.16.1
+    ip -o route get "$probe" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1
+}
+IN=${ONEQ_GATEWAY_IN:-$(mesh_iface)}
+OUT=${ONEQ_GATEWAY_OUT:-$(net_iface)}
+
+ensure() { t=$1; shift; iptables -t "$t" -C "$@" 2>/dev/null || iptables -t "$t" -A "$@"; }
+drop() { t=$1; shift; while iptables -t "$t" -D "$@" 2>/dev/null; do :; done; }
+
+case "${1:-start}" in
+start)
+    [ -n "$IN" ] && [ -n "$OUT" ] || { echo "oneq-gateway: cannot detect IN='$IN' OUT='$OUT' (set ONEQ_GATEWAY_IN/OUT)" >&2; exit 1; }
+    echo "oneq-gateway start: MESH=$MESH NET=$NET IN=$IN OUT=$OUT"
+    echo 1 > /proc/sys/net/ipv4/ip_forward
+    ensure nat POSTROUTING -s "$MESH" -d "$NET" -o "$OUT" -j MASQUERADE
+    ensure filter FORWARD -i "$IN" -o "$OUT" -s "$MESH" -d "$NET" -j ACCEPT
+    ensure filter FORWARD -i "$OUT" -o "$IN" -s "$NET" -d "$MESH" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    ensure filter FORWARD -i "$IN" -o "$OUT" -j DROP
+    ensure mangle FORWARD -o "$IN" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+    ;;
+stop)
+    [ -n "$IN" ] && [ -n "$OUT" ] || { echo "oneq-gateway: cannot detect IN='$IN' OUT='$OUT' (set ONEQ_GATEWAY_IN/OUT)" >&2; exit 1; }
+    drop nat POSTROUTING -s "$MESH" -d "$NET" -o "$OUT" -j MASQUERADE
+    drop filter FORWARD -i "$IN" -o "$OUT" -s "$MESH" -d "$NET" -j ACCEPT
+    drop filter FORWARD -i "$OUT" -o "$IN" -s "$NET" -d "$MESH" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    drop filter FORWARD -i "$IN" -o "$OUT" -j DROP
+    drop mangle FORWARD -o "$IN" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+    ;;
+*)
+    echo "usage: oneq-gateway start|stop" >&2
+    exit 2
+    ;;
+esac

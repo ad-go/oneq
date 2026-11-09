@@ -1,0 +1,225 @@
+// Prototype: the core of oneqrelay reimplemented in Go — the relay datagram loop (see
+// server/oneqrelay.py h_relay/route), the node registry (join_node's IP/MAC allocation, verified
+// byte-identical to meshdb.py), login/bearer-token auth (wire-compatible with meshdb.py's
+// make_token/parse_token/hash_password), TOTP (wire-compatible with oneqtotp.py), rate limiting
+// (ports rendezvous_server.Bucket and oneqrelay.LoginGuard), federation between relay instances
+// (oneqrelay.py's fed_link/verify_fed), STUN (oneqnat.py's StunServer, RFC 5389+5780), and a minimal
+// admin page (oneqadmin.py's token scheme, not its full community/user CRUD or federation-peer UI).
+// See each file's header for exactly what it covers and what's still a known gap.
+package main
+
+import (
+	cryptorand "crypto/rand"
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+var upgrader = websocket.Upgrader{
+	ReadBufferSize:  4096,
+	WriteBufferSize: 4096,
+	CheckOrigin:     func(r *http.Request) bool { return true },
+}
+
+type registry struct {
+	mu    sync.RWMutex
+	conns map[string]*websocket.Conn // "comm/nodeid-hex" -> connection
+}
+
+func newRegistry() *registry { return &registry{conns: make(map[string]*websocket.Conn)} }
+
+func (r *registry) set(key string, c *websocket.Conn) {
+	r.mu.Lock()
+	r.conns[key] = c
+	r.mu.Unlock()
+}
+
+func (r *registry) del(key string, c *websocket.Conn) {
+	r.mu.Lock()
+	if r.conns[key] == c {
+		delete(r.conns, key)
+	}
+	r.mu.Unlock()
+}
+
+func (r *registry) get(key string) *websocket.Conn {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.conns[key]
+}
+
+func (r *registry) listComm(comm string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	prefix := comm + "/"
+	out := []string{}
+	for k := range r.conns {
+		if len(k) > len(prefix) && k[:len(prefix)] == prefix {
+			out = append(out, k[len(prefix):])
+		}
+	}
+	return out
+}
+
+// mirrors oneqrelay.py h_relay: GET /v1/relay?comm=X&node=HEX32 (32 hex chars = 16-byte node id)
+func handleRelay(reg *registry, fl *fedLinks) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm := req.URL.Query().Get("comm")
+		node := req.URL.Query().Get("node")
+		raw, err := hex.DecodeString(node)
+		if err != nil || len(raw) != 16 || comm == "" {
+			http.Error(w, "bad comm/node", http.StatusBadRequest)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			log.Printf("upgrade: %v", err)
+			return
+		}
+		defer conn.Close()
+
+		key := comm + "/" + node
+		if old := reg.get(key); old != nil {
+			old.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(4000, "replaced"))
+			old.Close()
+		}
+		reg.set(key, conn)
+		defer reg.del(key, conn)
+		log.Printf("node %s joined community %s", node[:8], comm)
+
+		src := raw
+		pps := newBucket(relayPPS, relayPPS)
+		bps := newBucket(relayBPS, relayBPS)
+		for {
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				break
+			}
+			if mt != websocket.BinaryMessage || len(data) <= 16 {
+				continue
+			}
+			if !pps.take(1) || !bps.take(float64(len(data))) {
+				continue // over the per-connection packet/byte rate: drop, same as RELAY_PPS/RELAY_BPS
+			}
+			dst := data[:16]
+			dstKey := comm + "/" + hex.EncodeToString(dst)
+			payload := data[16:]
+			if dstConn := reg.get(dstKey); dstConn != nil {
+				frame := make([]byte, 0, 16+len(payload))
+				frame = append(frame, src...)
+				frame = append(frame, payload...)
+				_ = dstConn.WriteMessage(websocket.BinaryMessage, frame)
+			} else if fl != nil {
+				frame := fedFrame(comm, dst, src, payload)
+				for _, link := range fl.all() {
+					_ = link.WriteMessage(websocket.BinaryMessage, frame)
+				}
+			}
+		}
+		log.Printf("node %s left community %s", node[:8], comm)
+	}
+}
+
+
+func main() {
+	addr := flag.String("addr", ":8088", "listen address")
+	origin := flag.String("origin", "", "this relay's federation name, e.g. x (required to accept/dial federation links)")
+	secretHex := flag.String("secret-hex", "", "64 hex chars shared with federation peers (random, unfederated, if omitted)")
+	seedUser := flag.String("seed-user", "", "comm/user/password/role to create at startup for testing, e.g. oneq/admin/test123/admin")
+	stunPort := flag.Int("stun-port", 0, "UDP port for the STUN service (0 = disabled); uses stunPort, stunPort+1 (alt), stunPort+2 (change)")
+	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled)")
+	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println("oneqrelay-go " + Version)
+		return
+	}
+	fedPeers := flag.Args() // positional args: base URLs of peer relays to dial out to, e.g. http://127.0.0.1:8089
+	log.Printf("oneqrelay-go %s starting", Version)
+
+	var secret []byte
+	if *secretHex != "" {
+		var err error
+		secret, err = hex.DecodeString(*secretHex)
+		if err != nil || len(secret) != 32 {
+			log.Fatal("-secret-hex must be 64 hex chars (32 bytes)")
+		}
+	} else {
+		secret = make([]byte, 32)
+		if _, err := cryptorand.Read(secret); err != nil {
+			log.Fatal(err)
+		}
+	}
+	auth := newAuthStore(secret)
+	if *seedUser != "" {
+		p := strings.SplitN(*seedUser, "/", 4)
+		if len(p) != 4 {
+			log.Fatal("-seed-user must be comm/user/password/role")
+		}
+		auth.addUser(p[0], p[1], p[2], p[3])
+		log.Printf("seeded user %s/%s (role %s)", p[0], p[1], p[3])
+	}
+
+	fl := newFedLinks()
+	reg := newRegistry()
+	ns := newNodeStore()
+	guard := newLoginGuard()
+	rl := newHTTPRateLimiter()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/login", rateLimited(rl, handleLogin(auth, guard)))
+	mux.HandleFunc("/v1/relay", handleRelay(reg, fl))
+	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(ns))))
+	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(ns, reg))))
+	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(ns))))
+	mux.HandleFunc("GET /v1/c/{comm}", rateLimited(rl, requireAuth(auth, handleComm(ns))))
+
+	if *stunPort != 0 {
+		stun, err := startStunServer("0.0.0.0", *stunPort, *stunPort+1, *stunPort+2)
+		if err != nil {
+			log.Fatalf("stun: %v", err)
+		}
+		defer stun.close()
+		log.Printf("STUN listening on UDP %d (alt %d, change %d)", *stunPort, *stunPort+1, *stunPort+2)
+	}
+
+	if *adminPassword != "" {
+		acfg := &adminConfig{password: *adminPassword, totpSecret: *adminTotp, secret: secret}
+		mux.HandleFunc("GET /admin/", handleAdminPage())
+		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
+		mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
+		mux.HandleFunc("GET /admin/api/overview", requireAdmin(acfg, handleAdminOverview(ns, reg)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(ns)))
+		log.Printf("admin page enabled at /admin/ (TOTP %v)", *adminTotp != "")
+	}
+
+	if *origin != "" {
+		mux.HandleFunc("/fed/v1/relay", handleFedAccept(*origin, secret, fl, reg))
+		for _, peer := range fedPeers {
+			peer := peer
+			go func() {
+				backoff := time.Second
+				for {
+					if err := dialFed(peer, *origin, secret, fl, reg); err != nil {
+						log.Printf("federation dial %s: %v", peer, err)
+					}
+					time.Sleep(backoff)
+					if backoff < 15*time.Second {
+						backoff *= 2
+					}
+				}
+			}()
+		}
+	}
+
+	log.Printf("oneqrelay-go prototype listening on %s origin=%q fed-peers=%v (relay + node registry + auth + federation, see file header for scope)",
+		*addr, *origin, fedPeers)
+	log.Fatal(http.ListenAndServe(*addr, mux))
+}

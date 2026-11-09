@@ -1,0 +1,175 @@
+// Federation between relay instances: mirrors oneqrelay.py's fed_link / _fed_relay_client /
+// verify_fed (same HMAC auth headers, same "hello" text handshake, same binary frame shape
+// [1-byte comm length][comm][dst 16][src 16][data]). One real simplification, clearly called out:
+// the Python relay looks up which single peer relay a remote node is attached to (reg.relay_at(),
+// backed by the shared SQLite registry all relays write to) and forwards only there; this prototype
+// has no shared registry between instances, so it floods every federation link instead and lets each
+// peer decide (deliver if the destination is locally connected, drop otherwise) — correct and still
+// loop-safe (a received federation frame is only ever delivered locally, never re-forwarded), just
+// more traffic between relays than the targeted original.
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type fedLinks struct {
+	mu    sync.RWMutex
+	links map[string]*websocket.Conn // peer origin -> link
+}
+
+func newFedLinks() *fedLinks { return &fedLinks{links: map[string]*websocket.Conn{}} }
+
+func (f *fedLinks) set(origin string, c *websocket.Conn) {
+	f.mu.Lock()
+	f.links[origin] = c
+	f.mu.Unlock()
+}
+func (f *fedLinks) del(origin string, c *websocket.Conn) {
+	f.mu.Lock()
+	if f.links[origin] == c {
+		delete(f.links, origin)
+	}
+	f.mu.Unlock()
+}
+func (f *fedLinks) all() []*websocket.Conn {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	out := make([]*websocket.Conn, 0, len(f.links))
+	for _, c := range f.links {
+		out = append(out, c)
+	}
+	return out
+}
+
+// fedSignature mirrors meshdb.fed_signature: hmac_sha256(secret, "fed"+"origin|ts|method|path|bodyhash"), hex digest.
+func fedSignature(secret []byte, origin string, ts int64, method, path, bodyHashHex string) string {
+	msg := fmt.Sprintf("%s|%d|%s|%s|%s", origin, ts, method, path, bodyHashHex)
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(append([]byte("fed"), msg...))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func verifyFed(secret []byte, req *http.Request) (string, bool) {
+	origin := req.Header.Get("X-Fed-Origin")
+	tsStr := req.Header.Get("X-Fed-Ts")
+	sig := req.Header.Get("X-Fed-Sig")
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil || origin == "" || sig == "" {
+		return "", false
+	}
+	if d := time.Now().Unix() - ts; d > 60 || d < -60 {
+		return "", false
+	}
+	emptyBodyHash := hex.EncodeToString(sha256.New().Sum(nil))
+	want := fedSignature(secret, origin, ts, req.Method, req.URL.Path, emptyBodyHash)
+	if !hmac.Equal([]byte(sig), []byte(want)) {
+		return "", false
+	}
+	return origin, true
+}
+
+// fedFrame builds the binary frame fed_link forwards: [len(comm)][comm][dst 16][src 16][data].
+func fedFrame(comm string, dst, src, data []byte) []byte {
+	cb := []byte(comm)
+	out := make([]byte, 0, 1+len(cb)+16+16+len(data))
+	out = append(out, byte(len(cb)))
+	out = append(out, cb...)
+	out = append(out, dst...)
+	out = append(out, src...)
+	out = append(out, data...)
+	return out
+}
+
+// handleFedAccept: GET /fed/v1/relay, inbound federation link from a peer relay.
+func handleFedAccept(origin string, secret []byte, fl *fedLinks, reg *registry) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		peerOrigin, ok := verifyFed(secret, req)
+		if !ok {
+			http.Error(w, "bad federation signature", http.StatusUnauthorized)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		runFedLink(conn, origin, peerOrigin, fl, reg)
+	}
+}
+
+// dialFed: outbound connection to a peer's /fed/v1/relay (mirrors _fed_relay_client, one attempt;
+// main.go retries with backoff).
+func dialFed(peerURL, origin string, secret []byte, fl *fedLinks, reg *registry) error {
+	ts := time.Now().Unix()
+	emptyBodyHash := hex.EncodeToString(sha256.New().Sum(nil))
+	sig := fedSignature(secret, origin, ts, "GET", "/fed/v1/relay", emptyBodyHash)
+	header := http.Header{}
+	header.Set("X-Fed-Origin", origin)
+	header.Set("X-Fed-Ts", strconv.FormatInt(ts, 10))
+	header.Set("X-Fed-Sig", sig)
+
+	wsURL := strings.Replace(strings.Replace(peerURL, "https://", "wss://", 1), "http://", "ws://", 1)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL+"/fed/v1/relay", header)
+	if err != nil {
+		return err
+	}
+	runFedLink(conn, origin, "", fl, reg)
+	return nil
+}
+
+// runFedLink is both directions of the link, same as fed_link: send our hello, then read either the
+// peer's hello (register the link under its origin) or binary relay frames (deliver locally if we can).
+func runFedLink(conn *websocket.Conn, myOrigin, knownPeerOrigin string, fl *fedLinks, reg *registry) {
+	defer conn.Close()
+	conn.WriteJSON(map[string]string{"hello": myOrigin})
+	peerOrigin := knownPeerOrigin
+	if peerOrigin != "" {
+		fl.set(peerOrigin, conn)
+		log.Printf("federation link with %s (inbound)", peerOrigin)
+		defer fl.del(peerOrigin, conn)
+	}
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		switch mt {
+		case websocket.TextMessage:
+			var hello struct{ Hello string }
+			if json.Unmarshal(data, &hello) == nil && hello.Hello != "" && peerOrigin == "" {
+				peerOrigin = hello.Hello
+				fl.set(peerOrigin, conn)
+				log.Printf("federation link with %s", peerOrigin)
+				defer fl.del(peerOrigin, conn)
+			}
+		case websocket.BinaryMessage:
+			if peerOrigin == "" || len(data) <= 33 {
+				continue
+			}
+			n := int(data[0])
+			if len(data) < 1+n+32 {
+				continue
+			}
+			comm := string(data[1 : 1+n])
+			dst := data[1+n : 17+n]
+			src := data[17+n : 33+n]
+			payload := data[33+n:]
+			if local := reg.get(comm + "/" + hex.EncodeToString(dst)); local != nil {
+				frame := append(append([]byte{}, src...), payload...)
+				_ = local.WriteMessage(websocket.BinaryMessage, frame)
+			}
+		}
+	}
+}

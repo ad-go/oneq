@@ -1,0 +1,47 @@
+name: windows-pkg
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Windows package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW cross-compiler
+        run: apt-get install -y --no-install-recommends mingw-w64
+
+      - name: Install Rust + Windows target
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+          . "$HOME/.cargo/env"
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Cross-compile Rust core (Windows)
+        run: |
+          . "$HOME/.cargo/env"
+          cargo build --release --target x86_64-pc-windows-gnu -p oneq-core
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+
+      - name: Package Windows zip
+        run: |
+          . "$HOME/.cargo/env"
+          VERSION=${GITHUB_REF_NAME#v}
+          [ "$VERSION" = "$GITHUB_REF_NAME" ] && VERSION="0.0.0+$(date -u +%Y%m%d%H%M%S)"
+          mkdir -p dist
+          cp target/x86_64-pc-windows-gnu/release/*.dll dist/ 2>/dev/null || true
+          cp target/x86_64-pc-windows-gnu/release/*.exe dist/ 2>/dev/null || true
+          zip -r "oneq-windows-$VERSION.zip" dist/
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-package
+          path: oneq-windows-*.zip
+          retention-days: 30

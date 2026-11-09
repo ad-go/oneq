@@ -1,0 +1,18 @@
+[workspace]
+members = ["core"]
+resolver = "2"
+
+[profile.release]
+# opt-level "z" (size): ~39% smaller binary (7.5 MB -> 4.5 MB) than "3". The throughput-critical crypto
+# (ML-KEM, AEAD) lives in aws-lc-rs' bundled C, which this crate's opt-level does not touch, so the data plane
+# is not slowed meaningfully. panic stays "unwind" on purpose: ffi.rs wraps the update check/download in
+# std::panic::catch_unwind, which panic="abort" would turn into a process abort (crashing the Flutter host).
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+# tun-rs and route_manager also build cdylib/staticlib outputs we never use; cross-linking those fails with zig on Windows
+[patch.crates-io]
+tun-rs = { path = "third_party/tun-rs" }
+route_manager = { path = "third_party/route_manager" }
