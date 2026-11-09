@@ -173,6 +173,18 @@ Network-namespace isolation replaced it for that reason.
   that point isn't hot-swapped in place — the process is meant to be run under a supervisor with
   `Restart=on-failure` (as the project's real services already are), which retries the whole
   sequence, including failover, from scratch.
+- **Proof of possession, client side** (`pop.go`'s `answerChallenge`, matching `oneqpop.py`'s
+  `Prover.answer`): server-go's relay already issued and verified challenges (`pop.go` there), but
+  nothing in this node ever *answered* one — every registration against a relay with
+  `-require-pop` (every real deployment) would 403. `main.go` now fetches a challenge
+  (`POST .../nodes/{nid}/challenge`) and answers it (decapsulate the ML-KEM-768 ciphertext with this
+  identity's own key, X25519 with the challenge's ephemeral key, derive the AEAD key, decrypt to
+  recover `r`, HMAC a proof) before both the initial registration and every later
+  `UpdateEndpoints` call — a relay PoP-locks a record on its first verified proof, after which every
+  update needs a fresh one too. Verified live against a real relay (a copy of the real `oneqrelay`
+  node `z`'s registry, migrated to server-go's schema, `-require-pop`): registration 403'd before
+  this fix, succeeded after it, discovered and meshed with all 13 real migrated peers by name, and
+  the NAT-classification endpoint update (previously also 403ing) succeeded silently.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)

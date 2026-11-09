@@ -183,7 +183,7 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 		label, _ = os.Hostname()
 	}
 	myIDHex := hexID(me.NodeID())
-	reg, err := rc.RegisterNode(community, myIDHex, me.Pub, label)
+	reg, err := rc.RegisterNode(community, myIDHex, me.Pub, label, freshPoP(rc, me, community, myIDHex))
 	if err != nil {
 		log.Fatalf("relay register: %v", err)
 	}
@@ -228,7 +228,7 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 				if ep := info.PublicEndpoint(); ep != "" {
 					endpoints = []string{ep}
 				}
-				if err := rc.UpdateEndpoints(community, myIDHex, me.Pub, info.Type, endpoints); err != nil {
+				if err := rc.UpdateEndpoints(community, myIDHex, me.Pub, info.Type, endpoints, freshPoP(rc, me, community, myIDHex)); err != nil {
 					log.Printf("direct path: reporting endpoints: %v", err)
 				}
 			}
@@ -309,6 +309,22 @@ func discoverNewPeers(rc *relayClient, mn *meshNode, community, myIDHex, peerNod
 			log.Printf("meshing with newly discovered %s (%s)", n.ID[:8], n.IP)
 		}
 	}
+}
+
+// freshPoP gets and answers a proof-of-possession challenge for this node's own key, or logs why
+// and returns nil (a relay that never required one accepts that; one that does will 403 instead).
+func freshPoP(rc *relayClient, me *Identity, community, myIDHex string) *popProofMsg {
+	ch, err := rc.GetChallenge(community, myIDHex, me.Pub)
+	if err != nil {
+		log.Printf("proof of possession: could not get a challenge: %v (continuing without one)", err)
+		return nil
+	}
+	pop, err := answerChallenge(me, me.NodeID(), ch)
+	if err != nil {
+		log.Printf("proof of possession: could not answer the challenge: %v (continuing without one)", err)
+		return nil
+	}
+	return pop
 }
 
 func firstEndpoint(eps []string) string {

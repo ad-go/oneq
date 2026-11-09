@@ -164,13 +164,38 @@ type registerResult struct {
 	Stun *relayStunInfo
 }
 
+// GetChallenge mirrors the client side of POST /v1/c/{comm}/nodes/{nid}/challenge (nodes.go's
+// handleChallenge): a proof-of-possession challenge only the holder of the private key behind pub
+// can answer (pop.go's answerChallenge).
+func (c *relayClient) GetChallenge(community, nodeIDHex string, pub []byte) (*popChallenge, error) {
+	resp, err := c.do(http.MethodPost, "/v1/c/"+community+"/nodes/"+nodeIDHex+"/challenge", map[string]string{
+		"pub": base64.StdEncoding.EncodeToString(pub),
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("challenge: %s: %s", resp.Status, b)
+	}
+	var ch popChallenge
+	if err := json.NewDecoder(resp.Body).Decode(&ch); err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
 // RegisterNode mirrors the client side of PUT /v1/c/{comm}/nodes/{nid} (see nodes.go's
 // handlePutNode): the IP this relay allocated (or already had) for this node id, and the relay's
 // STUN service ports if it has one (so this node can measure its own NAT — see UpdateEndpoints).
-func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name string) (*registerResult, error) {
-	resp, err := c.do(http.MethodPut, "/v1/c/"+community+"/nodes/"+nodeIDHex, map[string]string{
-		"pub": base64.StdEncoding.EncodeToString(pub), "name": name,
-	})
+// pop is nil when no proof is being offered (a relay running without -require-pop accepts that).
+func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name string, pop *popProofMsg) (*registerResult, error) {
+	body := map[string]any{"pub": base64.StdEncoding.EncodeToString(pub), "name": name}
+	if pop != nil {
+		body["pop"] = pop
+	}
+	resp, err := c.do(http.MethodPut, "/v1/c/"+community+"/nodes/"+nodeIDHex, body)
 	if err != nil {
 		return nil, err
 	}
@@ -191,13 +216,19 @@ func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name
 
 // UpdateEndpoints mirrors the same PUT .../nodes/{nid} call, this time reporting the NAT type and
 // candidate addresses ClassifyNAT measured — other members read these back via ListNodes to try a
-// direct path to this node (mesh.go's directAddr/sendData).
-func (c *relayClient) UpdateEndpoints(community, nodeIDHex string, pub []byte, natType string, endpoints []string) error {
-	resp, err := c.do(http.MethodPut, "/v1/c/"+community+"/nodes/"+nodeIDHex, map[string]any{
+// direct path to this node (mesh.go's directAddr/sendData). Once a node's first registration carried
+// a proof, nodes.go's joinNode PoP-locks the record: every later update needs a fresh one too (pop
+// may be nil on a relay that never required one in the first place).
+func (c *relayClient) UpdateEndpoints(community, nodeIDHex string, pub []byte, natType string, endpoints []string, pop *popProofMsg) error {
+	body := map[string]any{
 		"pub":       base64.StdEncoding.EncodeToString(pub),
 		"nat":       map[string]string{"type": natType},
 		"endpoints": endpoints,
-	})
+	}
+	if pop != nil {
+		body["pop"] = pop
+	}
+	resp, err := c.do(http.MethodPut, "/v1/c/"+community+"/nodes/"+nodeIDHex, body)
 	if err != nil {
 		return err
 	}
