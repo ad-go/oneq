@@ -89,7 +89,7 @@ func bytesLess(a, b []byte) bool { return bytes.Compare(a, b) < 0 }
 // endpoint is the peer's self-reported "ip:port" candidate for the direct path, or "" for none.
 func (mn *meshNode) addPeer(id, pub []byte, ip net.IP, endpoint string) *peerConn {
 	idHex := hexID(id)
-	p := &peerConn{id: id, idHex: idHex, pub: pub, ip: ip, initiator: bytesLess(mn.me.NodeID(), id)}
+	p := &peerConn{id: id, idHex: idHex, pub: pub, ip: ip, initiator: bytesLess(mn.me.Pub, pub)}
 	var addr *net.UDPAddr
 	if mn.directConn != nil && endpoint != "" {
 		addr, _ = net.ResolveUDPAddr("udp4", endpoint)

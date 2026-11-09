@@ -210,13 +210,25 @@ found and fixed in the process — proof of possession (above) and presence refr
 which the node correctly showed `"online": true` to a real Python relay. But no real peer (the
 project's actual Python/Rust nodes — dock1, m, n, x, y, windows, android, mac, etc.) ever completed
 a handshake with it: no `session established` ever logged, on either side, despite `discoverNewPeers`
-correctly listing all of them as peers and each side's initiator/responder decision (`bytesLess`)
-resolving as expected. **Root cause not yet found** — this is the first time this node was ever
-tested against a real non-Go peer rather than another instance of itself, and something about that
-pairing doesn't trigger a real peer into actually sending the first handshake message, or doesn't
-accept/process one if it's sent. dock3 was switched back to the Rust client (confirmed 0% ping loss
-restored) rather than leave it running disconnected from the mesh. Do not retry this cutover before
-finding that cause — registering and showing online is not the same as being reachable.
+correctly listing all of them as peers.
+
+**Root cause found (static analysis, no live retry yet): the initiator/responder rule itself
+disagreed between implementations.** `mesh.go`'s `addPeer` used to decide via
+`bytesLess(mn.me.NodeID(), id)` — comparing each side's **node id** (`NodeID()`, the SHA-256 hash of
+the public key). `oneqnode.py` (`p.initiator = self.me.pub < pub`, around line 1155) and the Rust
+client (`engine.rs`: `initiator: me_pub < m.pub_key.as_slice()`) both compare the **raw public key**
+instead. A hash's byte order has no relation to its input's, so for a given pair the two rules can
+disagree outright — and with dock3's new identity they did: both sides independently concluded "I'm
+the responder," so neither ever sent the first INIT (both implementations gate `sendInit`/`_send_init`
+on `if initiator`). The WebSocket relay framing itself was checked and matches exactly
+(`dst(16)+payload` out, `src(16)+payload` in, both sides `BinaryMessage`/`WSMsgType.BINARY`, no
+"hello" needed on connect) — this was never a framing bug. Fixed: `addPeer` now compares
+`mn.me.Pub` with `pub` directly, matching Python/Rust. `mesh_test.go`'s
+`TestInitiatorDecisionUsesRawPub` constructs a pub deliberately chosen so the two rules disagree and
+confirms the raw-pub rule wins (and, run against the old code, reproduces the exact failure mode: a
+nil-mux panic in `sendInit` from a wrongly-decided `initiator=true`). **Not yet re-verified against
+real infrastructure** — the next dock3 attempt should confirm a real handshake actually completes
+before treating this as closed.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
