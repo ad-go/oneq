@@ -84,6 +84,27 @@ func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name
 // key of a specific member by node id, so the handshake in main.go can be built without the peer's
 // key having to be exchanged out of band (the file-based -peer-pub-file flow direct mode still uses).
 func (c *relayClient) LookupPeer(community, nodeIDHex string) (pub []byte, err error) {
+	list, err := c.ListNodes(community)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range list {
+		if strings.EqualFold(n.ID, nodeIDHex) {
+			return base64.StdEncoding.DecodeString(n.Pub)
+		}
+	}
+	return nil, fmt.Errorf("node %s not found in community %s", nodeIDHex, community)
+}
+
+type relayNode struct {
+	ID  string `json:"id"`
+	Pub string `json:"pub"`
+	IP  string `json:"ip"`
+}
+
+// ListNodes mirrors the client side of GET /v1/c/{comm}/nodes: every member the relay knows about
+// in this community, self included (callers filter that out — see meshNode.discoverPeers).
+func (c *relayClient) ListNodes(community string) ([]relayNode, error) {
 	resp, err := c.do(http.MethodGet, "/v1/c/"+community+"/nodes", nil)
 	if err != nil {
 		return nil, err
@@ -93,19 +114,11 @@ func (c *relayClient) LookupPeer(community, nodeIDHex string) (pub []byte, err e
 		b, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("list nodes: %s: %s", resp.Status, b)
 	}
-	var list []struct {
-		ID  string `json:"id"`
-		Pub string `json:"pub"`
-	}
+	var list []relayNode
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return nil, err
 	}
-	for _, n := range list {
-		if strings.EqualFold(n.ID, nodeIDHex) {
-			return base64.StdEncoding.DecodeString(n.Pub)
-		}
-	}
-	return nil, fmt.Errorf("node %s not found in community %s", nodeIDHex, community)
+	return list, nil
 }
 
 // wsURL turns the relay's http(s):// base URL into the ws(s):// URL for /v1/relay.

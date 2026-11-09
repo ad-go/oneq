@@ -1,13 +1,15 @@
 // transport abstracts "send a protocol message to the peer" / "receive the next one from it" over
-// either a raw UDP socket (direct P2P, main.go's original mode) or a WebSocket connection to a
-// relay's /v1/relay endpoint (new 2026-11-09: see relayclient.go). The handshake and the TUN<->wire
-// pumps in main.go work against this interface, so the same code drives both paths.
+// a raw UDP socket (direct P2P, main.go's original two-node mode): the handshake and the TUN<->wire
+// pumps for that mode work against this interface. Relay mode (2026-11-09, extended to multiple
+// peers later the same day) is many-to-one over a single WebSocket instead of one-peer-per-socket,
+// so it gets its own multiplexer, relayMux, rather than forcing the single-peer Send/Recv shape.
 package main
 
 import (
 	"encoding/hex"
 	"errors"
 	"net"
+	"sync"
 
 	"github.com/gorilla/websocket"
 )
@@ -48,37 +50,45 @@ func (t *udpTransport) Close() error { return t.conn.Close() }
 
 // --- via relay: GET /v1/relay?comm=X&node=HEX32 (WebSocket), binary frames are
 // dst_node_id(16) + payload outbound, src_node_id(16) + payload inbound — see server-go/main.go's
-// handleRelay and server/oneqrelay.py's h_relay/route for the server side of this framing. ---
+// handleRelay and server/oneqrelay.py's h_relay/route for the server side of this framing.
+//
+// relayMux multiplexes that one WebSocket across every peer this node talks to: writes carry the
+// destination peer's id and are serialized (gorilla/websocket forbids concurrent writers), reads
+// come back tagged with the sender's id and are dispatched by the caller (mesh.go) rather than
+// filtered here, since unlike udpTransport this is not talking to just one peer. ---
 
-type relayTransport struct {
-	ws       *websocket.Conn
-	peerID   []byte // the 16-byte node id frames to/from the peer are tagged with
+type relayMux struct {
+	ws    *websocket.Conn
+	wmu   sync.Mutex
 }
 
-func (t *relayTransport) Send(msg []byte) error {
+func newRelayMux(ws *websocket.Conn) *relayMux { return &relayMux{ws: ws} }
+
+func (m *relayMux) SendTo(peerID, msg []byte) error {
 	frame := make([]byte, 0, 16+len(msg))
-	frame = append(frame, t.peerID...)
+	frame = append(frame, peerID...)
 	frame = append(frame, msg...)
-	return t.ws.WriteMessage(websocket.BinaryMessage, frame)
+	m.wmu.Lock()
+	defer m.wmu.Unlock()
+	return m.ws.WriteMessage(websocket.BinaryMessage, frame)
 }
 
-func (t *relayTransport) Recv() ([]byte, error) {
+// RecvFrom blocks for the next frame from any peer. Only one goroutine may call it (the mesh's
+// single dispatch loop) since websocket.Conn also forbids concurrent readers.
+func (m *relayMux) RecvFrom() (peerID, payload []byte, err error) {
 	for {
-		mt, data, err := t.ws.ReadMessage()
+		mt, data, err := m.ws.ReadMessage()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if mt != websocket.BinaryMessage || len(data) <= 16 {
 			continue
 		}
-		if !bytesEqual(data[:16], t.peerID) {
-			continue // a frame from some other member; this prototype talks to exactly one peer
-		}
-		return data[16:], nil
+		return data[:16], data[16:], nil
 	}
 }
 
-func (t *relayTransport) Close() error { return t.ws.Close() }
+func (m *relayMux) Close() error { return m.ws.Close() }
 
 var errBadPeerID = errors.New("peer node id must be 32 hex characters")
 
