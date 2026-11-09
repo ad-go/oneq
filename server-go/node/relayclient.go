@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -18,11 +19,17 @@ import (
 type relayClient struct {
 	baseURL string
 	token   string
+	http    *http.Client // PQ-only TLS transport (tls.go) when baseURL is https; plain otherwise
 }
 
-func dialRelayClient(baseURL, community, user, password string) (*relayClient, error) {
+func dialRelayClient(baseURL, community, user, password string, tlsCfg *tls.Config) (*relayClient, error) {
+	baseURL = strings.TrimSuffix(baseURL, "/")
+	hc := &http.Client{Timeout: 10 * time.Second}
+	if strings.HasPrefix(baseURL, "https://") {
+		hc.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+	}
 	body, _ := json.Marshal(map[string]string{"community": community, "user": user, "password": password})
-	resp, err := http.Post(strings.TrimSuffix(baseURL, "/")+"/v1/login", "application/json", bytes.NewReader(body))
+	resp, err := hc.Post(baseURL+"/v1/login", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +42,7 @@ func dialRelayClient(baseURL, community, user, password string) (*relayClient, e
 	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
 		return nil, err
 	}
-	return &relayClient{baseURL: strings.TrimSuffix(baseURL, "/"), token: d.Token}, nil
+	return &relayClient{baseURL: baseURL, token: d.Token, http: hc}, nil
 }
 
 func (c *relayClient) do(method, path string, body any) (*http.Response, error) {
@@ -53,8 +60,7 @@ func (c *relayClient) do(method, path string, body any) (*http.Response, error) 
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 10 * time.Second}
-	return client.Do(req)
+	return c.http.Do(req)
 }
 
 // relayStunInfo is the "stun" field a PUT .../nodes response carries when the relay has a STUN

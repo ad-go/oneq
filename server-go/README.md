@@ -44,6 +44,7 @@ to the real Python function and vice versa. See each file's header comment and i
 | `routes.go` | `meshdb.set_route`/`del_route`/`routes`, `grant_relay`/`revoke_relay`, `set_exit_node` — the public `/v1/c/{comm}/routes`\|`relays`\|`exit-node` API | live: route add/list/appears in the node list/delete; a node marked `offer`+open NAT granted a relay role, listed, revoked; a node marked and unmarked as an exit node |
 | `pop.go` | `oneqpop.py` (proof of possession) — challenge issuance and proof verification | **cross-language round trip, both directions**: a Go-issued challenge answered by the real `oneqpop.answer()`, accepted by Go's `VerifyPoP`; a proof Go helped produce accepted by the real `oneqpop.verify()` — see `pop_test.go`'s `TestPoPInteropWithPython` |
 | `fed.go`'s `fedPeerManager` | `oneqadmin.py`'s `h_peer_add`/`h_peer_del` — runtime federation peer management | live: admin API adds a peer, a federation link comes up on both relays; admin API removes it, the link drops and does not reconnect |
+| `tls.go` | `pqtls.py`'s `client_context`/`server_context` + `pq_openssl.cnf` (TLS 1.3 only, X25519MLKEM768 only, no fallback) | **cross-language**: the real `pqtls.client_context()` (PQ-only OpenSSL config, no other group to fall back to) completes a handshake against this relay's `-tls-cert`/`-tls-key` HTTPS listener; the Go node's full login/register/WebSocket-connect flow (`node/tls.go`'s matching client config) completes the same way against it, cert-verified against a CA via `-relay-cafile` |
 
 `store.go` fixed a real bug along the way: before persistence, the federation secret was random
 per process, so **every restart silently broke every federation link and invalidated every live
@@ -113,6 +114,9 @@ GOOS=linux   GOARCH=amd64 go build -o oneqrelay-go-linux .   # or darwin/amd64, 
 - `-require-pop`: every node registration (`PUT /v1/c/{comm}/nodes/{nid}`) must include a valid
   proof of possession (`pop.go`; get a challenge first from `POST .../nodes/{nid}/challenge`).
   Default off, matching `oneqrelay.py`'s own default.
+- `-tls-cert`/`-tls-key`: serve HTTPS instead of plain HTTP, post-quantum-only TLS 1.3 matching
+  `pqtls.py`/`pq_openssl.cnf` exactly (`tls.go`) — no fallback group, so a peer that doesn't offer
+  X25519MLKEM768 gets a handshake failure. Both flags are needed together; omit both for plain HTTP.
 - With `-admin-password`, the admin page can also manage communities/users
   (`POST/PUT/DELETE /admin/api/communities`\|`/c/{comm}`\|`/c/{comm}/users[/{user}]`) and, with
   `-origin`, federation peers at runtime (`POST/DELETE /admin/api/federation/peers`) — see the table

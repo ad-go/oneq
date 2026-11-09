@@ -79,6 +79,7 @@ func main() {
 	passwordFile := flag.String("password-file", "", "file containing the relay account password (relay mode; never pass a password on the command line)")
 	peerNodeID := flag.String("peer-node-id", "", "32 hex chars: connect to only this community member instead of all of them (relay mode)")
 	name := flag.String("name", "", "name to register this node under (relay mode; default: hostname)")
+	relayCAFile := flag.String("relay-cafile", "", "PEM file of the CA that signed the relay's TLS certificate (relay mode, https:// URLs only); omit to trust the system roots")
 
 	natcheck := flag.String("natcheck", "", "host:port of a relay's STUN service (its -stun-port): measure this machine's NAT and exit, without joining anything")
 	natcheckAltPort := flag.Int("natcheck-alt-port", 0, "the relay's alt STUN port (default: the -natcheck port + 1)")
@@ -105,7 +106,7 @@ func main() {
 
 	switch {
 	case *relayURL != "":
-		runRelayMode(me, *relayURL, *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR)
+		runRelayMode(me, *relayURL, *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR, *relayCAFile)
 	case *peerAddr != "" && *peerPubFile != "":
 		runDirectMode(me, *peerAddr, *peerPubFile, *listen, *ifname, *tunCIDR, *initiate)
 	default:
@@ -161,7 +162,7 @@ func runDirectMode(me *Identity, peerAddr, peerPubFile, listen, ifname, tunCIDR 
 
 // --- via-relay mode: discovers and meshes with every other community member (mesh.go). ---
 
-func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNodeID, name, ifname, tunCIDR string) {
+func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNodeID, name, ifname, tunCIDR, relayCAFile string) {
 	if user == "" || passwordFile == "" {
 		log.Fatal("relay mode needs -user and -password-file")
 	}
@@ -169,7 +170,11 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 	if err != nil {
 		log.Fatalf("password file: %v", err)
 	}
-	rc, err := dialRelayClient(relayURL, community, user, strings.TrimSpace(string(pwBytes)))
+	tlsCfg, err := relayTLSConfig(relayCAFile)
+	if err != nil {
+		log.Fatalf("-relay-cafile: %v", err)
+	}
+	rc, err := dialRelayClient(relayURL, community, user, strings.TrimSpace(string(pwBytes)), tlsCfg)
 	if err != nil {
 		log.Fatalf("relay login: %v", err)
 	}
@@ -185,7 +190,13 @@ func runRelayMode(me *Identity, relayURL, community, user, passwordFile, peerNod
 	log.Printf("registered with relay, allocated %s", reg.IP)
 
 	header := http.Header{"Authorization": {"Bearer " + rc.token}}
-	ws, _, err := websocket.DefaultDialer.Dial(rc.wsURL(community, myIDHex), header)
+	wsDialer := websocket.DefaultDialer
+	if strings.HasPrefix(relayURL, "https://") {
+		d := *websocket.DefaultDialer
+		d.TLSClientConfig = tlsCfg
+		wsDialer = &d
+	}
+	ws, _, err := wsDialer.Dial(rc.wsURL(community, myIDHex), header)
 	if err != nil {
 		log.Fatalf("relay connect: %v", err)
 	}

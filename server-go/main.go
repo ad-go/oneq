@@ -157,6 +157,8 @@ func main() {
 	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled)")
 	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional)")
 	requirePoP := flag.Bool("require-pop", false, "every node registration must prove possession of its private key (pop.go)")
+	tlsCert := flag.String("tls-cert", "", "PEM certificate file: serves HTTPS (post-quantum-only, see tls.go) instead of plain HTTP when this and -tls-key are both given")
+	tlsKey := flag.String("tls-key", "", "PEM private key file matching -tls-cert")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -274,5 +276,10 @@ func main() {
 
 	log.Printf("oneqrelay-go prototype listening on %s origin=%q fed-peers=%v (relay + node registry + auth + federation, see file header for scope)",
 		*addr, *origin, fedPeers)
+	if *tlsCert != "" && *tlsKey != "" {
+		srv := &http.Server{Addr: *addr, Handler: mux, TLSConfig: pqTLSConfig()}
+		log.Printf("serving HTTPS (TLS 1.3, X25519MLKEM768 only, no fallback — see tls.go)")
+		log.Fatal(srv.ListenAndServeTLS(*tlsCert, *tlsKey))
+	}
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }

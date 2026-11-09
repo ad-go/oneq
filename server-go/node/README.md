@@ -154,6 +154,14 @@ Network-namespace isolation replaced it for that reason.
   exchange (`direct-path candidate`/`learned direct-path candidate`), and — the part that actually
   matters — `direct path confirmed` on both sides, a real decrypted DATA packet genuinely delivered
   over the direct UDP path instead of the relay, both directions.
+- **Post-quantum-only TLS to the relay** (`tls.go`, used by `relayclient.go` and the WebSocket
+  dial in `main.go` whenever `-relay-url` is `https://`): TLS 1.3, X25519MLKEM768 only, matching
+  `pqtls.py`/`pq_openssl.cnf` exactly. `-relay-cafile` pins trust to a given CA (the project's own
+  private CA for a real deployment, or a throwaway test one) instead of the system roots. Verified
+  live, cross-language: the real `pqtls.client_context()` completes a handshake against this
+  node's own relay counterpart's HTTPS listener (see `server-go/README.md`'s `tls.go` row), and
+  this node's full login/register/WebSocket-connect flow completes the same way, cert-verified,
+  against it.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
@@ -222,7 +230,9 @@ exchange and the direct UDP socket, and each pair decides who sends the first ha
 comparing node ids, not a flag. Add `-peer-node-id <hex>` to connect to only that one member instead
 of the whole community. Every 30s it re-checks the community for anyone new (`discoverNewPeers`) —
 no restart needed when a member joins later — and keeps each session renewed indefinitely (see
-"Real TUN, real ping" above).
+"Real TUN, real ping" above). If `-relay-url` is `https://...` (the relay started with
+`-tls-cert`/`-tls-key`), add `-relay-cafile <ca.pem>` to trust that CA's certificate; omit it to
+trust the system root store instead.
 
 ## Test
 
