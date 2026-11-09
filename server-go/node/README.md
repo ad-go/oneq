@@ -194,7 +194,27 @@ Network-namespace isolation replaced it for that reason.
   installing on real infrastructure (see below) — none of this day's earlier Go-to-Go tests caught
   it, because server-go's own relay computes "online" from live WebSocket presence, not a TTL.
 
-## Installed on real infrastructure, 2026-11-09: z (relay) succeeded, dock3 (node) rolled back
+## Foundational gap found 2026-11-09: this node is L3 (TUN), the real mesh is L2 (TAP)
+
+`ARCHITECTURE.md` says it plainly: "Rețeaua este o rețea Ethernet virtuală (L2, TAP)" — the mesh
+is a virtual Ethernet network, and `oneqnode.py`'s own line says it "comută cadre Ethernet între
+TAP și sesiuni" (switches Ethernet *frames* between its TAP device and sessions). This node has
+always created a TUN device (`createAndConfigureTUN`) and encrypted raw IP packets as its DATA
+payload — a structural mismatch with every real node, not a wire-format bug like the ones below.
+The handshake (crypto only, transport-agnostic) completing fine masked this all day in Go-to-Go
+testing, since both sides shared the same wrong assumption consistently with each other. Found only
+once a handshake with a *real* Python/Rust peer succeeded (after the fixes below) and DATA still
+never produced a reply, on every peer, in both initiator and responder roles — ruled out everything
+else first (fragmentation-offset math on `tun.Device.Read`, checked directly against
+`golang.zx2c4.com/wireguard/tun`'s source: `Read`'s `offset` argument only affects where the
+already-stripped packet lands in the caller's buffer, never where the kernel's virtio header goes,
+so unlike `Write` it's fine at `offset=0` — this was not it). A real peer decrypting this node's raw
+IP packet as if it were an Ethernet frame (or vice versa) gets nonsense and silently drops it; no
+ARP, no MAC handling, no Ethernet framing exists anywhere in this node at all. Fixing this for real
+is a structural change (TAP device creation, frame constructon/parsing, MAC allocation) across
+`main.go`/`mesh.go`/`direct.go`, not a patch — not attempted yet.
+
+## Installed on real infrastructure, 2026-11-09: z (relay) succeeded, dock3 (node) rolled back twice
 
 With the user's explicit go-ahead, this node and `server-go`'s relay were installed as a real
 replacement on the project's actual `z`/`dock3` hosts — not a drill. **z's relay swap is live and
@@ -226,9 +246,27 @@ on `if initiator`). The WebSocket relay framing itself was checked and matches e
 `mn.me.Pub` with `pub` directly, matching Python/Rust. `mesh_test.go`'s
 `TestInitiatorDecisionUsesRawPub` constructs a pub deliberately chosen so the two rules disagree and
 confirms the raw-pub rule wins (and, run against the old code, reproduces the exact failure mode: a
-nil-mux panic in `sendInit` from a wrongly-decided `initiator=true`). **Not yet re-verified against
-real infrastructure** — the next dock3 attempt should confirm a real handshake actually completes
-before treating this as closed.
+nil-mux panic in `sendInit` from a wrongly-decided `initiator=true`).
+
+**Retried against real infrastructure with that fix: a second real gap immediately surfaced.**
+dock3's node crashed on its very first real handshake attempt: `relay recv: websocket: close 1009
+(message too big)`. INIT (2349B) and RESP (2233B) both exceed `oneqrelay.py`'s own
+`RELAY_MAX_MSG` (2048B) — the real relay was closing the connection outright. This project's own
+prior assumption ("relay mode's handshake travels over a WebSocket frame, no MTU to split around")
+was wrong: `oneqnode.py`'s `_send_hs` always fragments INIT/RESP (`fragment.go`'s mechanism) over
+*either* transport, UDP or relay — this just never mattered before because every earlier test was
+Go-to-Go through a `server-go` relay with no such cap. Fixed: `mesh.go`'s `sendInit`/the RESP send
+in `handleFrame` now go through a new `sendHandshakeMsg` helper that fragments first, and
+`dispatchLoop` reassembles (`tFrag`-tagged payloads fed through the same `Reassembler` direct mode
+already used) before dispatching. Retried again: real `session established` logged against several
+real Python/Rust peers, both as initiator and responder — the handshake itself now genuinely
+completes against real infrastructure.
+
+**But DATA still never got a reply, from any real peer, in either role — and that turned out to be
+the foundational L2-vs-L3 gap described above, not another quick fix.** Ruled out the TUN
+read-offset math specifically (checked directly against the vendored library's source) before
+concluding this. dock3 was switched back to the Rust client both times (confirmed 0% ping loss
+restored each time) rather than leave it disconnected from the mesh.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)

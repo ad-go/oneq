@@ -66,6 +66,7 @@ type meshNode struct {
 	mux        *relayMux
 	dev        tun.Device
 	directConn *net.UDPConn // nil: no NAT classification was available, direct path disabled entirely
+	reasm      *Reassembler // handshake fragments arriving over the relay — see sendHandshakeMsg
 
 	mu           sync.RWMutex
 	byID         map[string]*peerConn
@@ -75,9 +76,28 @@ type meshNode struct {
 
 func newMeshNode(me *Identity, mux *relayMux, dev tun.Device, directConn *net.UDPConn) *meshNode {
 	return &meshNode{
-		me: me, mux: mux, dev: dev, directConn: directConn,
+		me: me, mux: mux, dev: dev, directConn: directConn, reasm: NewReassembler(),
 		byID: map[string]*peerConn{}, byIP: map[string]*peerConn{}, byDirectAddr: map[string]*peerConn{},
 	}
+}
+
+// sendHandshakeMsg mirrors oneqtunel.py's Peer._send_hs for the relay path: INIT (2349B) and RESP
+// (2233B) both exceed oneqrelay.py's own RELAY_MAX_MSG (2048B) — the real relay closes the
+// WebSocket with code 1009 ("message too big") on anything bigger, found live installing on dock3
+// 2026-11-09 — so the real node always fragments them (fragment.go), over the relay exactly like
+// over UDP. This was wrongly assumed unnecessary here ("no MTU to split around" over a WS frame)
+// until that real close code proved otherwise.
+func (mn *meshNode) sendHandshakeMsg(peerID, msg []byte) error {
+	chunks, err := Fragment(msg)
+	if err != nil {
+		return err
+	}
+	for _, c := range chunks {
+		if err := mn.mux.SendTo(peerID, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // bytesLess orders two equal-length byte slices, used only to let both sides of a pair agree,
@@ -156,7 +176,7 @@ func (mn *meshNode) sendInit(p *peerConn) {
 	p.pendingInit = st
 	p.lastInit = time.Now()
 	p.hsMu.Unlock()
-	if err := mn.mux.SendTo(p.id, msg); err != nil {
+	if err := mn.sendHandshakeMsg(p.id, msg); err != nil {
 		log.Printf("peer %s: send INIT: %v", p.idHex[:8], err)
 	}
 }
@@ -237,6 +257,12 @@ func (mn *meshNode) dispatchLoop() {
 		if err != nil {
 			log.Fatalf("relay recv: %v", err)
 		}
+		if len(payload) > 0 && payload[0] == tFrag {
+			payload = mn.reasm.Feed(hexID(srcID), payload)
+			if payload == nil {
+				continue // incomplete; wait for the rest of this message's fragments
+			}
+		}
 		mn.mu.RLock()
 		p := mn.byID[hexID(srcID)]
 		mn.mu.RUnlock()
@@ -301,7 +327,7 @@ func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 			log.Printf("peer %s: RespCreate: %v", p.idHex[:8], err)
 			return
 		}
-		if err := mn.mux.SendTo(p.id, msg); err != nil {
+		if err := mn.sendHandshakeMsg(p.id, msg); err != nil {
 			log.Printf("peer %s: send RESP: %v", p.idHex[:8], err)
 			return
 		}
