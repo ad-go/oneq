@@ -48,11 +48,12 @@ import (
 )
 
 const (
-	rekeyAfter     = 120 * time.Second // oneqtunel.REKEY_AFTER: renew a session before it goes unusable
-	hsRetry        = 5 * time.Second   // oneqtunel.HS_RETRY: minimum spacing between INIT (re)sends
-	keepaliveEvery = 25 * time.Second  // oneqtunel.KEEPALIVE: idle time before sending an empty DATA packet
-	directStale    = 75 * time.Second  // oneqtunel.DIRECT_STALE: fall back to the relay if the direct path goes quiet
-	tickInterval   = 2 * time.Second
+	rekeyAfter         = 120 * time.Second // oneqtunel.REKEY_AFTER: renew a session before it goes unusable
+	hsRetry            = 5 * time.Second   // oneqtunel.HS_RETRY: minimum spacing between INIT (re)sends
+	initPendingTimeout = 15 * time.Second  // give up on an outstanding INIT and send a fresh one after this long
+	keepaliveEvery     = 25 * time.Second  // oneqtunel.KEEPALIVE: idle time before sending an empty DATA packet
+	directStale        = 75 * time.Second  // oneqtunel.DIRECT_STALE: fall back to the relay if the direct path goes quiet
+	tickInterval       = 2 * time.Second
 )
 
 type peerConn struct {
@@ -255,7 +256,14 @@ func (mn *meshNode) tick(p *peerConn, now time.Time) {
 	}
 	if p.initiator && (sess == nil || sess.Age() >= rekeyAfter) {
 		p.hsMu.Lock()
-		due := now.Sub(p.lastInit) >= hsRetry
+		// Found live, 2026-11-09: a blind "retry every hsRetry regardless of whether the last INIT
+		// got an answer yet" livelocks under any load that pushes the round trip past hsRetry (seen
+		// for real: a relay busy with several peers' renewals at once) — every retry discards the
+		// one in-flight reply that would have succeeded, forever. oneqnode.py avoids this with
+		// init_pending, only sending another INIT once the last one is answered; this mirrors that,
+		// with initPendingTimeout as a bounded fallback for a reply that's genuinely lost, not just
+		// slow (oneqnode.py instead relies on T_PUNCH nudging the other side, not ported here).
+		due := now.Sub(p.lastInit) >= hsRetry && (p.pendingInit == nil || now.Sub(p.lastInit) >= initPendingTimeout)
 		p.hsMu.Unlock()
 		if due {
 			mn.sendInit(p)

@@ -70,7 +70,8 @@ func (d *directPeer) tick(now time.Time) {
 	}
 	if d.initiate && (sess == nil || sess.Age() >= rekeyAfter) {
 		d.hsMu.Lock()
-		due := now.Sub(d.lastInit) >= hsRetry
+		// see mesh.go's tick for why pendingInit (not just hsRetry spacing) gates a retry here too.
+		due := now.Sub(d.lastInit) >= hsRetry && (d.pendingInit == nil || now.Sub(d.lastInit) >= initPendingTimeout)
 		d.hsMu.Unlock()
 		if due {
 			d.sendInit()

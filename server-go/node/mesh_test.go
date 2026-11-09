@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"net"
 	"testing"
+	"time"
 )
 
 // TestInitiatorDecisionUsesRawPub guards against a real bug found 2026-11-09 installing on real
@@ -47,7 +48,7 @@ func TestInitiatorDecisionUsesRawPub(t *testing.T) {
 	peerPubHash := sha256.Sum256(peerPub)
 	peerNodeID := peerPubHash[:16]
 
-	correctByRawPub := bytes.Compare(me.Pub, peerPub) < 0 // false: peerPub < me.Pub
+	correctByRawPub := bytes.Compare(me.Pub, peerPub) < 0    // false: peerPub < me.Pub
 	wrongByNodeID := bytes.Compare(myNodeID, peerNodeID) < 0 // true, by construction
 	if correctByRawPub == wrongByNodeID {
 		t.Fatal("test construction failed to produce a disagreeing case")
@@ -122,5 +123,30 @@ func TestAcceptFrameRejectsSpoofedMAC(t *testing.T) {
 	unknownMAC := mustMAC("02:00:00:00:00:09") // a host bridged behind attacker, not a mesh member
 	if !mn.acceptFrame(attacker, frame(unknownMAC)) {
 		t.Fatal("rejected a frame with an unlearned source MAC — should be accepted (no owner recorded)")
+	}
+}
+
+// TestTickDoesNotRetryWhileInitPending guards against a real livelock found 2026-11-09 installing
+// on real infrastructure: tick() used to retry an INIT purely on hsRetry spacing, with no regard for
+// whether the previous one was ever answered. Under any round trip slower than hsRetry (5s) — seen
+// for real, a relay busy with several peers' renewals at once — every retry discards the one
+// in-flight reply that would have succeeded, forever: a session that can never actually renew. This
+// checks tick() does NOT send another INIT while one from less than initPendingTimeout ago is still
+// outstanding (pendingInit != nil) — if it did, sendInit would call mn.mux.SendTo on a nil mux here
+// and panic, same technique as TestInitiatorDecisionUsesRawPub.
+func TestTickDoesNotRetryWhileInitPending(t *testing.T) {
+	me, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mn := newTestMeshNode(me, nil)
+	p := &peerConn{
+		id: []byte("some_peer_node_id"[:16]), idHex: "x", pub: make([]byte, pubLen), initiator: true,
+		pendingInit: &InitState{},                             // an INIT sent a while ago, no RESP yet
+		lastInit:    time.Now().Add(-(hsRetry + time.Second)), // past hsRetry, well under initPendingTimeout
+	}
+	mn.tick(p, time.Now()) // must not call sendInit (nil mux would panic) while pendingInit is set
+	if p.pendingInit == nil {
+		t.Fatal("tick cleared pendingInit on its own — should only sendInit/RespConsume do that")
 	}
 }
