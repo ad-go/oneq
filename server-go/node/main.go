@@ -273,7 +273,25 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 	go mn.pumpTunOut()
 	go mn.maintainLoop()
 	go discoverNewPeers(rc, mn, community, myIDHex, peerNodeID)
+	go keepPresence(rc, me, community, myIDHex, label)
 	mn.dispatchLoop() // blocks forever
+}
+
+// keepPresence mirrors oneqnode.py's _registry_loop: the relay only considers a node "online"
+// (meshdb.set_presence, PRESENCE_TTL_MS = 90s) for as long as it keeps re-registering — a one-time
+// registration at startup goes stale after 90s and real peers then never initiate a handshake with
+// it, even though its own WebSocket connection is still perfectly healthy. register_every there is
+// 20s; this re-registers every 20s too, comfortably inside the 90s TTL. Found live: a Go node that
+// only ever registered once was invisible ("online": false) to real Python peers within two
+// minutes, despite being fully connected and meshing fine against another Go node (whose relay
+// doesn't enforce the same TTL, which is why none of this day's earlier Go-to-Go tests caught it).
+func keepPresence(rc *relayClient, me *Identity, community, myIDHex, label string) {
+	for {
+		time.Sleep(20 * time.Second)
+		if _, err := rc.RegisterNode(community, myIDHex, me.Pub, label, freshPoP(rc, me, community, myIDHex)); err != nil {
+			log.Printf("presence refresh: %v", err)
+		}
+	}
 }
 
 // discoverNewPeers re-polls the relay's node list periodically and meshes with anyone new (the

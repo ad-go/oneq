@@ -186,6 +186,38 @@ Network-namespace isolation replaced it for that reason.
   this fix, succeeded after it, discovered and meshed with all 13 real migrated peers by name, and
   the NAT-classification endpoint update (previously also 403ing) succeeded silently.
 
+- **Presence refresh** (`main.go`'s `keepPresence`): the relay only considers a node "online"
+  (`oneqrelay.py`'s `meshdb.set_presence`, 90s TTL) for as long as it keeps re-registering —
+  `register_every` there is 20s. This node used to call `RegisterNode` exactly once, at startup;
+  past 90s a real Python relay would show it as offline even while its WebSocket connection was
+  perfectly healthy. `keepPresence` now re-registers (with a fresh PoP proof) every 20s. Found live
+  installing on real infrastructure (see below) — none of this day's earlier Go-to-Go tests caught
+  it, because server-go's own relay computes "online" from live WebSocket presence, not a TTL.
+
+## Installed on real infrastructure, 2026-11-09: z (relay) succeeded, dock3 (node) rolled back
+
+With the user's explicit go-ahead, this node and `server-go`'s relay were installed as a real
+replacement on the project's actual `z`/`dock3` hosts — not a drill. **z's relay swap is live and
+stayed that way**: `oneqrelay.service` (Python) stopped, `oneqrelay-go.service` started on the same
+port 80, loaded from a migrated copy of the real registry (`server-go/README.md`'s row on this),
+federation links with the real `x`/`y` relays came up both directions immediately, and `z`'s own
+Python mesh node reconnected and re-established real sessions with its peers automatically. Verified
+through the real public `https://z.1q.ro` endpoint, not just internally.
+
+**dock3's node swap was attempted and rolled back.** `oneqclient.service` (Rust) was stopped and
+this node started in its place, registering against the real `x.1q.ro` relay. Two real gaps were
+found and fixed in the process — proof of possession (above) and presence refresh (above) — after
+which the node correctly showed `"online": true` to a real Python relay. But no real peer (the
+project's actual Python/Rust nodes — dock1, m, n, x, y, windows, android, mac, etc.) ever completed
+a handshake with it: no `session established` ever logged, on either side, despite `discoverNewPeers`
+correctly listing all of them as peers and each side's initiator/responder decision (`bytesLess`)
+resolving as expected. **Root cause not yet found** — this is the first time this node was ever
+tested against a real non-Go peer rather than another instance of itself, and something about that
+pairing doesn't trigger a real peer into actually sending the first handshake message, or doesn't
+accept/process one if it's sent. dock3 was switched back to the Rust client (confirmed 0% ping loss
+restored) rather than leave it running disconnected from the mesh. Do not retry this cutover before
+finding that cause — registering and showing online is not the same as being reachable.
+
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
 
