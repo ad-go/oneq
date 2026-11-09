@@ -62,13 +62,21 @@ any route at all, so a reply can only come from the tunnel actually carrying the
 - **Relay, full mesh, 3 nodes, isolated namespaces**: all three in separate namespaces, meshed
   automatically; **all 6 directional pings (3 pairs × 2 directions) succeeded, 0% loss**, same
   genuine isolation.
-- **Direct UDP P2P**: the handshake (now fragmented — see below) still completes correctly between
-  two namespaces; the ping specifically could not be re-run with full namespace isolation in this
-  environment (its Docker install sets the kernel's `FORWARD` chain to drop by default, and
-  granting the two test namespaces a route to each other through the host needs an iptables change
-  this session didn't have permission to make) — re-confirmed same-host only (not conclusive on its
-  own) that the fix doesn't break this path; it shares the exact same `writeToTUN` code the isolated
-  relay-mode tests did prove.
+- **Direct UDP P2P, isolated namespaces, with the host granted a narrow forwarding rule between
+  them** (this environment's Docker install sets the kernel's `FORWARD` chain to drop by default;
+  the user approved a scoped `iptables -I FORWARD -i vA-host -o vB-host -j ACCEPT` pair for exactly
+  these two test interfaces, removed again once the test was done): the fragmented handshake
+  completes and **`ping` between the two namespaces' TUN addresses succeeded, 0% loss** — the same
+  genuine proof as the relay-mode tests above, this time for the two-instance mode.
+- **The opportunistic direct data path itself** (not just the candidate exchange — see "What's
+  implemented" below), same forwarding rule, relay mode: both nodes' logs show
+  `direct path confirmed` — a real decrypted DATA packet actually arrived over the direct UDP path
+  in both directions, between two genuinely separate namespaces, with the relay still available but
+  no longer the one delivering it.
+
+(The last two bullets needed the host to forward between the two test namespaces directly, which
+this environment's Docker install blocks by default — the user approved a narrow, scoped
+`iptables FORWARD` rule for only those two test interfaces, removed again once the tests were done.)
 
 What the bug did **not** touch, because none of it goes through a TUN device at all: the handshake
 math (`crypto_test.go` vs real `meshproto.py`), proof-of-possession round trip, fragment wire format
@@ -141,14 +149,11 @@ Network-namespace isolation replaced it for that reason.
   always goes over the relay; once it's done, DATA is sent to a peer's candidate address as a probe
   alongside the relay copy, switching to sending only that way once a real decrypted packet actually
   comes back over it (falling back to relay + re-probing if that goes quiet for `DIRECT_STALE`,
-  75s). **Verified only up to the candidate exchange itself**, genuinely isolated (two nodes in
-  separate network namespaces correctly learn each other's address via the relay — the
-  `direct-path candidate`/`learned direct-path candidate` log lines); actual confirmed delivery
-  over that path (the `direct path confirmed` log line) has not been observed in any test free of
-  either the TUN-write bug above (pre-fix) or same-host kernel short-circuit — the namespace test
-  that would prove it needs the two node namespaces routed to *each other* through the host, which
-  this environment's Docker install blocks by default (`FORWARD` chain DROP) and this session
-  didn't have permission to change. Treat this one piece as implemented but unconfirmed.
+  75s). **Fully verified**, genuinely isolated (two nodes in separate network namespaces, a narrow
+  user-approved `iptables FORWARD` rule between their two test veth interfaces only): the candidate
+  exchange (`direct-path candidate`/`learned direct-path candidate`), and — the part that actually
+  matters — `direct path confirmed` on both sides, a real decrypted DATA packet genuinely delivered
+  over the direct UDP path instead of the relay, both directions.
 
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
