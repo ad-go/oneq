@@ -307,6 +307,39 @@ read-offset math specifically (checked directly against the vendored library's s
 concluding this. dock3 was switched back to the Rust client both times (confirmed 0% ping loss
 restored each time) rather than leave it disconnected from the mesh.
 
+## x and y's relays cut over too, same day: a livelock and a real federation-routing failure
+
+Completing the day's plan, `m`/`n` (dock1/dock2's node-only containers) and then `x`/`y`
+(dock1/dock2's relays) were cut over the same way as `z`/dock3 — `m`/`n` loaded their *real*
+existing identity key file directly (`load_identity`'s base64 format is byte-identical between
+this node and `oneqtunel.py`, confirmed live: loading a copy of `m`'s real key reported the exact
+node id `m`'s real registry entry already has), so these kept their real IP/MAC, no re-registration
+needed. `x`/`y` followed `z`'s relay-cutover recipe exactly (migrate a fresh copy of each relay's
+*own* live registry, not `z`'s older snapshot, reuse the real secret/admin files in place).
+
+Two more real gaps surfaced, found by testing against this real infrastructure, not assumed:
+
+- **A retry livelock** (`mesh.go`/`direct.go`'s `tick`): fixed, see the commit — gated retries on
+  whether the last INIT was ever answered (`pendingInit`), not just a blind `hsRetry` timer, since
+  the blind version discards the one in-flight reply that would have succeeded whenever a round
+  trip runs even slightly long (seen for real right after `x`'s cutover, when several peers renewed
+  at once).
+- **A real, confirmed consequence of the no-registry-replication gap already documented in
+  `server-go/README.md`**: `oneqrelay.py`'s `route()` has no flood fallback — on an unknown
+  destination it forwards *only* to the specific relay `_relay_at()` says the node is attached to,
+  learned via `/fed/v1/sync` syncing the shared registry. This relay doesn't implement
+  `/fed/v1/sync` at all, so a real Python relay can **never** learn a node is attached to this one,
+  and silently drops every frame meant for it — not just "more federation traffic than the real
+  thing," the gap's previous framing, but a hard, permanent delivery failure between a real Python
+  relay and this one specifically. This relay's own `fed.go` floods on an unknown destination
+  instead of relying on that knowledge, so the symptom disappears once *both* ends are this relay:
+  confirmed live — `x`'s own co-located node was unreachable from dock3 the entire time `y` was
+  still Python, and started working within seconds of `y`'s own cutover to this relay.
+
+Verified live after both fixes: `m`, `n`, `x`, `y`, `z` all reachable from dock3, 8/8 pings, 0%
+loss, sustained (not just a lucky single attempt). All five now boot into this relay/node by
+default (`systemctl enable`); the Rust/Python originals are stopped and disabled, not removed.
+
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
 

@@ -72,8 +72,17 @@ continuing to register correctly under these new checks (see `node/README.md`).
 - Federation here floods every link instead of routing to the one relay a node is actually attached
   to (the Python relay reads that from the shared SQLite registry all relays write to; this
   prototype's SQLite database is per-instance, not shared/replicated between federated relays like
-  Python's) — correct and loop-safe, just more traffic between relays than the original. See
-  `fed.go`'s header for the detail.
+  Python's) — correct and loop-safe here, but **confirmed live (2026-11-09, cutting x/y over to
+  this relay for real) to be worse than "just more traffic" when the other end is a real
+  `oneqrelay.py`**: its own `route()` has no flood fallback at all — on an unknown destination it
+  forwards *only* to the one relay `_relay_at()` says the node is on, learned via `/fed/v1/sync`
+  (not implemented here, see below), so a real Python relay can **never** learn a node is attached
+  to this one and silently drops every frame meant for it. The symptom disappears once *both* ends
+  are this relay (it floods instead of needing that knowledge) — see `node/README.md`'s "x and y's
+  relays cut over too" section for the live repro. See `fed.go`'s header for the wire-level detail.
+- `/fed/v1/sync` (`oneqrelay.py`'s registry-replication endpoint, an HLC-based merge of the shared
+  SQLite store) isn't implemented at all — not just "nice to have for efficiency": see the gap
+  above for the real delivery failure this specifically causes against a real Python peer.
 - Route validation's "reserved networks cannot be routed" check (`routes.go`'s `isUnroutableIPv4`)
   approximates Python's `ipaddress`-based one (loopback/multicast/link-local/unspecified/Class E);
   it isn't byte-for-byte the same special-purpose-range list.
