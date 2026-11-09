@@ -5,6 +5,12 @@ A Go reimplementation of `server/oneqrelay.py`, built as a sizing/speed prototyp
 project's main release (currently 0.0.3 for the Rust client and Python server) — bump `Version` in
 `version.go` whenever this directory's behavior changes.
 
+See also `node/` in this same directory: a companion Go reimplementation of the mesh *node*
+protocol (`server/meshproto.py`), proven to interoperate with the real Python handshake/transport
+code and tested with a real TUN interface and a real `ping` between two instances — its own
+`node/README.md` has the details. The two are independent prototypes; the relay here doesn't yet
+serve the node, and the node doesn't yet register with this relay.
+
 ## Why
 
 A Go port of the relay turned out to be ~2 MB compressed / ~7 MB as a static binary with no runtime

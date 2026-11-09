@@ -20,6 +20,11 @@ server-go/dist/
 server-go/*.exe
 server-go/oneqrelay-go
 server-go/relay_*
+server-go/node/dist/
+server-go/node/*.exe
+server-go/node/node_*
+server-go/node/*.key
+server-go/node/*.key.pub
 client/core/Cargo.toml.orig
 client/relay/dist/
 dist-packages/
