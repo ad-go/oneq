@@ -26,31 +26,74 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-type fedLinks struct {
-	mu    sync.RWMutex
-	links map[string]*websocket.Conn // peer origin -> link
+// federation link keepalive: mirrors oneqrelay.py's aiohttp heartbeat=20.0 on both the server
+// (h_fed_relay) and client (_fed_relay_client) side. The Go port had no ping/pong at all, so an
+// idle link (no traffic queued between two relays for a while) just sat there until something on
+// the path — the dock1/dock2 nginx-proxy in front of x/y, or a home-router NAT table on the
+// Windows relay's side — timed the idle TCP connection out; seen live as "federation dial ..."
+// reconnects recurring every 35-70min on the Windows relay, for every peer, since install.
+const (
+	fedPingInterval = 20 * time.Second
+	fedPongWait     = 45 * time.Second
+)
+
+// safeConn serializes writes to one federation link: it's written from this link's own keepalive
+// ticker and hello, and, concurrently, from every local h_relay session that needs to flood a frame
+// onto it (main.go's handleRelay, via fedLinks.all()) — gorilla/websocket allows only one concurrent
+// writer per connection.
+type safeConn struct {
+	ws *websocket.Conn
+	mu sync.Mutex
 }
 
-func newFedLinks() *fedLinks { return &fedLinks{links: map[string]*websocket.Conn{}} }
+func (c *safeConn) WriteMessage(mt int, data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ws.WriteMessage(mt, data)
+}
 
-func (f *fedLinks) set(origin string, c *websocket.Conn) {
+func (c *safeConn) WriteJSON(v any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ws.WriteJSON(v)
+}
+
+func (c *safeConn) Close() error { return c.ws.Close() }
+
+type fedLinks struct {
+	mu    sync.RWMutex
+	links map[string]*safeConn // peer origin -> link
+}
+
+func newFedLinks() *fedLinks { return &fedLinks{links: map[string]*safeConn{}} }
+
+func (f *fedLinks) set(origin string, c *safeConn) {
 	f.mu.Lock()
 	f.links[origin] = c
 	f.mu.Unlock()
 }
-func (f *fedLinks) del(origin string, c *websocket.Conn) {
+func (f *fedLinks) del(origin string, c *safeConn) {
 	f.mu.Lock()
 	if f.links[origin] == c {
 		delete(f.links, origin)
 	}
 	f.mu.Unlock()
 }
-func (f *fedLinks) all() []*websocket.Conn {
+func (f *fedLinks) all() []*safeConn {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	out := make([]*websocket.Conn, 0, len(f.links))
+	out := make([]*safeConn, 0, len(f.links))
 	for _, c := range f.links {
 		out = append(out, c)
+	}
+	return out
+}
+func (f *fedLinks) names() []string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	out := make([]string, 0, len(f.links))
+	for origin := range f.links {
+		out = append(out, origin)
 	}
 	return out
 }
@@ -106,7 +149,7 @@ func handleFedAccept(origin string, secret []byte, fl *fedLinks, reg *registry) 
 		if err != nil {
 			return
 		}
-		runFedLink(conn, origin, peerOrigin, fl, reg)
+		runFedLink(&safeConn{ws: conn}, origin, peerOrigin, fl, reg)
 	}
 }
 
@@ -136,7 +179,7 @@ func dialFed(ctx context.Context, peerURL, origin string, secret []byte, fl *fed
 		case <-stop:
 		}
 	}()
-	runFedLink(conn, origin, "", fl, reg)
+	runFedLink(&safeConn{ws: conn}, origin, "", fl, reg)
 	return nil
 }
 
@@ -227,7 +270,7 @@ func (m *fedPeerManager) List() []fedPeerStatus {
 
 // runFedLink is both directions of the link, same as fed_link: send our hello, then read either the
 // peer's hello (register the link under its origin) or binary relay frames (deliver locally if we can).
-func runFedLink(conn *websocket.Conn, myOrigin, knownPeerOrigin string, fl *fedLinks, reg *registry) {
+func runFedLink(conn *safeConn, myOrigin, knownPeerOrigin string, fl *fedLinks, reg *registry) {
 	defer conn.Close()
 	conn.WriteJSON(map[string]string{"hello": myOrigin})
 	peerOrigin := knownPeerOrigin
@@ -236,8 +279,33 @@ func runFedLink(conn *websocket.Conn, myOrigin, knownPeerOrigin string, fl *fedL
 		log.Printf("federation link with %s (inbound)", peerOrigin)
 		defer fl.del(peerOrigin, conn)
 	}
+
+	// Keepalive (see fedPingInterval's comment): a dead/stalled link makes ReadMessage below error
+	// out once fedPongWait elapses with no pong, instead of only ever noticing on a hard TCP reset.
+	conn.ws.SetReadDeadline(time.Now().Add(fedPongWait))
+	conn.ws.SetPongHandler(func(string) error {
+		conn.ws.SetReadDeadline(time.Now().Add(fedPongWait))
+		return nil
+	})
+	pingStop := make(chan struct{})
+	defer close(pingStop)
+	go func() {
+		t := time.NewTicker(fedPingInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-pingStop:
+				return
+			case <-t.C:
+				if conn.WriteMessage(websocket.PingMessage, nil) != nil {
+					return
+				}
+			}
+		}
+	}()
+
 	for {
-		mt, data, err := conn.ReadMessage()
+		mt, data, err := conn.ws.ReadMessage()
 		if err != nil {
 			return
 		}

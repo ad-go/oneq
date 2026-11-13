@@ -250,6 +250,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	rl := newHTTPRateLimiter()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/login", rateLimited(rl, handleLogin(auth, guard)))
+	mux.HandleFunc("GET /v1/health", handleHealth(*origin, len(fedPeers), fl, stunCfg))
 	mux.HandleFunc("/v1/relay", handleRelay(reg, fl, auth))
 	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(store, popSecret, *requirePoP, stunCfg))))
 	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg, *origin))))
