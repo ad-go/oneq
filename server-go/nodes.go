@@ -301,7 +301,7 @@ func handleListNodes(store *Store, reg *registry, origin string) http.HandlerFun
 			online := reg.get(comm+"/"+id) != nil
 			item := map[string]any{
 				"id": id, "pub": r.Pub, "ip": r.IP, "mac": r.MAC, "name": r.Name, "owner": r.Owner,
-				"online": online, "offer": r.Offer, "exit_node": r.ExitNode, "endpoints": r.Endpoints,
+				"online": online, "offer": r.Offer, "exit_node": r.ExitNode, "endpoints": func() []string { if r.Endpoints == nil { return []string{} }; return r.Endpoints }(),
 			}
 			if r.NatType != "" {
 				item["nat"] = map[string]any{"type": r.NatType}

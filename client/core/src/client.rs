@@ -564,12 +564,14 @@ async fn registry_loop(
                                     status.note(format!("exit node {exit_name}: could not detect default gateway, relay exceptions skipped"));
                                 }
                             }
-                        } else if let Some(ek) = &exit_keeper {
-                            // exit node is offline or not found: remove any installed exceptions
-                            exit_relay_ips.clear();
+                        } else if exit_active {
+                            // exit node is offline or not found: retract /1 routes (accepted has no /1 entries
+                            // now), but keep the relay /32 exceptions active. Removing the exceptions while /1
+                            // routes are still being torn down on the OS creates a brief window where relay
+                            // traffic routes through the (now-gone) exit — breaking the control-plane WebSocket
+                            // and causing the client to reconnect to a different relay where the exit node may
+                            // appear offline. Exceptions are cleaned up on shutdown (see run_node cleanup above).
                             exit_active = false;
-                            let ek2 = ek.clone();
-                            let _ = tokio::task::spawn_blocking(move || ek2.sync(&[], "", None)).await;
                         }
                     }
                     let shown = route_infos(&accepted, &m);

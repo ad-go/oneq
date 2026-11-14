@@ -28,6 +28,7 @@ pub struct RelayCtx {
 
 pub async fn run(mut ctx: RelayCtx) {
     let mut backoff = 1.0f64;
+    let mut fail_streak = 0u32; // consecutive failures on the current relay
     ctx.ready.notified().await;
     loop {
         // login (if needed) and connect
@@ -85,10 +86,26 @@ pub async fn run(mut ctx: RelayCtx) {
             tracing::warn!("relay link: {e:#}");
             let mut c = ctx.control.lock().await;
             match e.downcast_ref::<WsError>() {
-                Some(WsError::Http(resp)) if resp.status().as_u16() == 401 => c.invalidate_token(), // expired token
-                Some(WsError::Http(resp)) if resp.status().as_u16() == 403 => {}                   // not registered here yet
-                _ => c.rotate(),
+                Some(WsError::Http(resp)) if resp.status().as_u16() == 401 => {
+                    c.invalidate_token(); // expired token — stay on this relay, re-login
+                    fail_streak = 0;
+                }
+                Some(WsError::Http(resp)) if resp.status().as_u16() == 403 => {
+                    fail_streak = 0; // not registered here yet — stay, will retry after join
+                }
+                _ => {
+                    // transient error (relay restarted, network glitch): stay on the current relay
+                    // for a few retries before rotating. This prevents the client from landing on a
+                    // different relay than the exit node when the relay briefly restarts.
+                    fail_streak += 1;
+                    if fail_streak >= 3 {
+                        c.rotate();
+                        fail_streak = 0;
+                    }
+                }
             }
+        } else {
+            fail_streak = 0; // clean close — no failure
         }
         tokio::select! { _ = tokio::time::sleep(Duration::from_secs_f64(backoff)) => {}, _ = ctx.stop.notified() => return }
         backoff = (backoff * 2.0).min(15.0);

@@ -33,18 +33,18 @@ var upgrader = websocket.Upgrader{
 
 type registry struct {
 	mu    sync.RWMutex
-	conns map[string]*websocket.Conn // "comm/nodeid-hex" -> connection
+	conns map[string]*safeConn // "comm/nodeid-hex" -> connection
 }
 
-func newRegistry() *registry { return &registry{conns: make(map[string]*websocket.Conn)} }
+func newRegistry() *registry { return &registry{conns: make(map[string]*safeConn)} }
 
-func (r *registry) set(key string, c *websocket.Conn) {
+func (r *registry) set(key string, c *safeConn) {
 	r.mu.Lock()
 	r.conns[key] = c
 	r.mu.Unlock()
 }
 
-func (r *registry) del(key string, c *websocket.Conn) {
+func (r *registry) del(key string, c *safeConn) {
 	r.mu.Lock()
 	if r.conns[key] == c {
 		delete(r.conns, key)
@@ -52,7 +52,7 @@ func (r *registry) del(key string, c *websocket.Conn) {
 	r.mu.Unlock()
 }
 
-func (r *registry) get(key string) *websocket.Conn {
+func (r *registry) get(key string) *safeConn {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.conns[key]
@@ -96,12 +96,13 @@ func handleRelay(reg *registry, fl *fedLinks, auth *authStore) http.HandlerFunc 
 			http.Error(w, "token is for another community", http.StatusForbidden)
 			return
 		}
-		conn, err := upgrader.Upgrade(w, req, nil)
+		ws, err := upgrader.Upgrade(w, req, nil)
 		if err != nil {
 			log.Printf("upgrade: %v", err)
 			return
 		}
-		defer conn.Close()
+		conn := &safeConn{ws: ws}
+		defer ws.Close()
 
 		key := comm + "/" + node
 		if old := reg.get(key); old != nil {
@@ -116,7 +117,7 @@ func handleRelay(reg *registry, fl *fedLinks, auth *authStore) http.HandlerFunc 
 		pps := newBucket(relayPPS, relayPPS)
 		bps := newBucket(relayBPS, relayBPS)
 		for {
-			mt, data, err := conn.ReadMessage()
+			mt, data, err := ws.ReadMessage()
 			if err != nil {
 				break
 			}

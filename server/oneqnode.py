@@ -1169,7 +1169,7 @@ class OneqNode:
                 p.mac, p.macb = m["mac"], mac_bytes(m["mac"])
             self.mac_owner[p.macb] = nid
             own = set(self.local_candidates)
-            cands = [c for c in (self.parse_endpoint(e) for e in m.get("endpoints", []) if e not in own) if c][:8]
+            cands = [c for c in (self.parse_endpoint(e) for e in (m.get("endpoints") or []) if e not in own) if c][:8]
             if cands != p.candidates:
                 log.debug("candidates of %s: %s", p.ip, cands)
             p.candidates = cands
