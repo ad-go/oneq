@@ -438,6 +438,7 @@ async fn registry_loop(
     let mut last_members: Option<Instant> = None;
     let mut last_attached: Vec<[u8; 16]> = vec![];
     let mut routes_noted = false;
+    let mut skipped_noted: std::collections::BTreeSet<String> = Default::default(); // routes already logged as skipped
     // last successfully resolved relay IPs for the exit-node exceptions: kept across a transient DNS failure (which
     // the broad exit routes can themselves cause) so a failed re-resolution never tears down a working exception.
     let mut exit_relay_ips: Vec<String> = Vec::new();
@@ -498,13 +499,21 @@ async fn registry_loop(
                         let local_nets = crate::routes_os::local_interface_nets();
                         accepted.retain(|r| {
                             if r.via == own_id {
-                                status.note(format!("route {} skipped: this node is the gateway", r.cidr()));
+                                let key = format!("gw:{}", r.cidr());
+                                if skipped_noted.insert(key) {
+                                    status.note(format!("route {} skipped: this node is the gateway", r.cidr()));
+                                }
                                 return false;
                             }
                             if local_nets.iter().any(|(ip, _)| r.contains(*ip)) {
-                                status.note(format!("route {} skipped: already on that network locally", r.cidr()));
+                                let key = format!("local:{}", r.cidr());
+                                if skipped_noted.insert(key) {
+                                    status.note(format!("route {} skipped: already on that network locally", r.cidr()));
+                                }
                                 return false;
                             }
+                            skipped_noted.remove(&format!("gw:{}", r.cidr()));
+                            skipped_noted.remove(&format!("local:{}", r.cidr()));
                             true
                         });
                     }
