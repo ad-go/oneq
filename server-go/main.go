@@ -281,6 +281,12 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	if *origin != "" {
 		mux.HandleFunc("/fed/v1/relay", handleFedAccept(*origin, secret, fl, reg))
 		fpm = newFedPeerManager(*origin, secret, fl, reg)
+		repl, err := NewReplicator(store, *origin)
+		if err != nil {
+			log.Fatalf("replication: %v", err)
+		}
+		fpm.repl = repl
+		mux.HandleFunc("POST "+replPath, repl.Handler(secret))
 		for _, peer := range fedPeers {
 			fpm.AddPeer(peer, true)
 		}

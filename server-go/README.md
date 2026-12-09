@@ -80,9 +80,10 @@ continuing to register correctly under these new checks (see `node/README.md`).
   to this one and silently drops every frame meant for it. The symptom disappears once *both* ends
   are this relay (it floods instead of needing that knowledge) — see `node/README.md`'s "x and y's
   relays cut over too" section for the live repro. See `fed.go`'s header for the wire-level detail.
-- `/fed/v1/sync` (`oneqrelay.py`'s registry-replication endpoint, an HLC-based merge of the shared
-  SQLite store) isn't implemented at all — not just "nice to have for efficiency": see the gap
-  above for the real delivery failure this specifically causes against a real Python peer.
+- Registry replication with a **Python** relay: Go relays replicate among themselves (`replicate.go`,
+  `POST /fed/v1/sync`, newer `(ts, origin)` wins, deletions leave tombstones), but the wire format is not
+  `oneqrelay.py`'s. Presence (who is connected where) and runtime-added peers are not replicated. Before
+  the first start with replication, align the registries: rows present on only one relay are copied to all.
 - Route validation's "reserved networks cannot be routed" check (`routes.go`'s `isUnroutableIPv4`)
   approximates Python's `ipaddress`-based one (loopback/multicast/link-local/unspecified/Class E);
   it isn't byte-for-byte the same special-purpose-range list.

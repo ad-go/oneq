@@ -191,6 +191,7 @@ type fedPeerManager struct {
 	secret []byte
 	fl     *fedLinks
 	reg    *registry
+	repl   *Replicator // nil: no registry replication
 
 	mu     sync.Mutex
 	peers  map[string]context.CancelFunc
@@ -215,6 +216,10 @@ func (m *fedPeerManager) AddPeer(peerURL string, fromConfig bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.peers[peerURL] = cancel
 	m.mu.Unlock()
+
+	if m.repl != nil {
+		go m.repl.Run(ctx, peerURL, m.secret)
+	}
 
 	go func() {
 		backoff := time.Second

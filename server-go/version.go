@@ -5,4 +5,4 @@ package main
 // directory's behavior changes. 0.2.0 (2026-11-09): admin community/user CRUD, routes/relay-
 // delegation/exit-node, proof of possession, runtime federation peers, post-quantum TLS — the
 // first version installed anywhere real (dock3/z), still experimental.
-const Version = "0.2.0"
+const Version = "0.3.0"
