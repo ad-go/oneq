@@ -112,9 +112,13 @@ func NewReplicator(s *Store, origin string) (*Replicator, error) {
 	}
 	for _, t := range replTables {
 		for _, ev := range []struct{ name, row string }{{"INSERT", "NEW."}, {"UPDATE", "NEW."}, {"DELETE", "OLD."}} {
-			stmts = append(stmts, fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS repl_%s_%s AFTER %s ON %s BEGIN
-				INSERT OR REPLACE INTO repl_dirty (kind, key, ms) VALUES ('%s', json_array(%s), %s); END`,
-				t.name, strings.ToLower(ev.name), ev.name, t.name, t.name, quoteCols(t.keys, ev.row), sqlNowMs))
+			// DELETE + INSERT, not OR REPLACE: the outer statement's conflict handling (UPSERT) wins over it.
+			// Dropped first so that a database with an older trigger gets this one.
+			trigger := fmt.Sprintf("repl_%s_%s", t.name, strings.ToLower(ev.name))
+			stmts = append(stmts, "DROP TRIGGER IF EXISTS "+trigger, fmt.Sprintf(`CREATE TRIGGER %s AFTER %s ON %s BEGIN
+				DELETE FROM repl_dirty WHERE kind = '%s' AND key = json_array(%s);
+				INSERT INTO repl_dirty (kind, key, ms) VALUES ('%s', json_array(%s), %s); END`,
+				trigger, ev.name, t.name, t.name, quoteCols(t.keys, ev.row), t.name, quoteCols(t.keys, ev.row), sqlNowMs))
 		}
 		if existed == 0 {
 			stmts = append(stmts, fmt.Sprintf(`INSERT OR REPLACE INTO repl_dirty (kind, key, ms) SELECT '%s', json_array(%s), 0 FROM %s`,

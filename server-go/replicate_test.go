@@ -147,3 +147,15 @@ func TestReplicationWrongSecret(t *testing.T) {
 		t.Fatal("accepted a wrong secret")
 	}
 }
+
+// A registration writes the same node row several times before the next stamp. An UPSERT overrides
+// the conflict clause of a trigger's statement, so the trigger must not rely on OR REPLACE.
+func TestReplicationRepeatedWritesBeforeStamp(t *testing.T) {
+	a := newReplRelay(t, "a", nil)
+	for i := 0; i < 3; i++ {
+		must(t, a.s.UpsertNode("c", "aa", node("one", "10.10.0.7")))
+		must(t, a.s.SetRoute("c", "192.168.1.0/24", "aa", "admin", 100+i))
+		must(t, a.s.GrantRelay("c", "aa", "admin", 100+i, 0))
+		must(t, a.s.AddUser("c", "u", "h", "admin", 5))
+	}
+}
