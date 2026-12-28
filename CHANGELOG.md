@@ -5,6 +5,10 @@ Compatibility rules are listed per release.
 
 ## Unreleased
 
+* **Python node, links that dropped**:
+  * A peer reached only through the relay was cut off for about 10 s every 190 s: the rekey never went through the relay while the old session was still valid. A rekey with no direct answer now uses the relay too (as the Rust client does).
+  * The node stopped reading packets while it resolved the first relay's name (every NAT re-classification, about 5 minutes); with a slow DNS server that lasted 16 s and Galera dropped the node. The name is now resolved off the event loop.
+  * A punch from a peer did not start the handshake (`_send_init` was called without being scheduled).
 * **Fixes from an internal review** (all with tests):
   * The exit node is the only online member with that name that is marked as an exit node; an ambiguous name selects nobody (Rust client).
   * A member sends only with its own source address (IPv4 source and ARP sender, Rust and Python). Before, a member could send with another member's address.
@@ -15,7 +19,7 @@ Compatibility rules are listed per release.
   * The handshake budget is per member, not global (a flood under one node id no longer blocks the others).
   * While the default route goes through an exit node, the direct route to every member's public address is kept (at most 64 addresses, not only the relays). `deploy/oneq-exit` is the NAT script for an exit node; it is not installed anywhere yet, and IPv6 does not go through the exit node.
 * **Performance**: one database transaction per write and per replicated batch (`synchronous=NORMAL`); peers are synchronised in parallel; a receiver that does not take a frame within 50 ms loses it; the attachment of a node is read at most every 5 s; the engine configuration is shared; the replay window is a bitmap.
-* **Known open** (failing before these changes too, still failing): `test_oneqtunel` (a handshake does not recover from one lost fragment; a rekey can take about 130 s), `test_oneqnat` (a punch from the peer is not answered as the test expects). The tests are kept, not disabled.
+* **Known open** (failing before these changes too, still failing): `test_oneqtunel` (a handshake does not recover from one lost fragment; a rekey can take about 130 s). The tests are kept, not disabled.
 * `specifications.html` and `spec_check.py` removed. The protocol is still described in `ARCHITECTURE.md` ("Protocolul de fir `tunmesh-pq/v2`") and its known limitations in "Limite cunoscute", but there is no longer a separate formal wire-format specification or an independent conformance check of it against `meshproto.py`.
 * **Redundant gateways**: the same network can be announced through up to 4 gateway nodes (`oneqrelay admin route-add COMMUNITY NETWORK NODE --prio N`, lower is preferred, default 100; `route-del COMMUNITY NETWORK [NODE]`;
   `PUT {via, prio}` and `DELETE ...?via=` in the API; the admin page lists one line per gateway with its priority). The record key now carries the gateway (`<comm>/<network>_<prefix>/<node id>`); records of the earlier

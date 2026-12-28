@@ -13,6 +13,7 @@ import socket
 import struct
 import time
 import unittest
+from unittest import mock
 
 import aiohttp
 from aiohttp import web
@@ -452,7 +453,7 @@ class TestNodeMeasuresTheRelay(StunRelay):
             def datagram_received(_s, data, addr):
                 node.on_udp(data, addr)
         node.udp, _ = await loop.create_datagram_endpoint(P, local_addr=("127.0.0.1", 0))
-        node._guess_ip = lambda: "127.0.0.1"                                     # the relay is on loopback
+        node._guess_ip = lambda: asyncio.sleep(0, "127.0.0.1")                  # the relay is on loopback
         node.tasks = [asyncio.ensure_future(node._registry_loop()), asyncio.ensure_future(node._nat_loop())]
         try:
             bound = node.udp.get_extra_info("sockname")
@@ -597,6 +598,59 @@ class TestPunchingRules(StunRelay):
         p.nat, p.nat_mapped, p.candidates, p.initiator = nat, mapped, list(cands), initiator
         n.peers[p.id] = p
         return p
+
+    async def test_a_rekey_with_no_direct_answer_goes_through_the_relay_before_the_session_expires(self):
+        n = self.node()
+        n.relay = type("R", (), {"enabled": asyncio.Event(), "connected": True, "send": lambda *_a: None})()
+        p = self.peer(n)                                      # it has a direct address, but only the relay gets through
+
+        class Session:
+            def __init__(self, age): self._age = age
+            def age(self): return self._age
+        stuck = oneqnode.REKEY_AFTER + n.cfg.relay_after
+        p.cur = Session(oneqnode.REKEY_AFTER)
+        self.assertFalse(n._hs_via_relay(p), "the first rekey attempts are direct only")
+        p.cur = Session(stuck)
+        self.assertTrue(n._hs_via_relay(p), "the direct rekey got no answer: use the relay too")
+        self.assertLess(stuck, mp.REJECT_AFTER, "and there is still time before the session expires")
+        await n.control.close()
+
+    async def test_a_slow_resolver_does_not_stall_the_node(self):
+        n = self.node()
+        n.cfg.relays = ["https://relay.invalid:1"]
+        real_connect = socket.socket.connect
+
+        def lookup(*_a, **_k):                                # what a broken DNS server costs, in whichever thread asks
+            time.sleep(1.0)
+            return [(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP, "", ("127.0.0.1", 9))]
+
+        def connect(sock, addr):                              # connect() with a host name resolves it, blocking the caller
+            if addr[0] == "relay.invalid":
+                lookup()
+                addr = ("127.0.0.1", addr[1])
+            return real_connect(sock, addr)
+
+        worst, done = 0.0, asyncio.Event()
+
+        async def heartbeat():
+            nonlocal worst
+            last = time.monotonic()
+            while not done.is_set():
+                await asyncio.sleep(0.02)
+                now = time.monotonic()
+                worst, last = max(worst, now - last), now
+
+        beat = asyncio.ensure_future(heartbeat())
+        await asyncio.sleep(0.05)
+        with mock.patch.object(socket, "getaddrinfo", lookup), mock.patch.object(socket.socket, "connect", connect):
+            ip = n._guess_ip()
+            if asyncio.iscoroutine(ip):
+                ip = await ip
+        done.set()
+        await beat
+        self.assertEqual(ip, "127.0.0.1")
+        self.assertLess(worst, 0.5, "the event loop stopped while the name was being resolved")
+        await n.control.close()
 
     async def test_careful_only_when_both_sides_filter(self):
         n = self.node("port-restricted")
@@ -764,6 +818,10 @@ class TestPunchingRules(StunRelay):
         n = self.node()
         p = self.peer(n, initiator=True)
         n._punch_from(p.id, ("203.0.113.9", 5000))
+        for _ in range(200):                                                   # the INIT is built and sent by a task
+            if any(d[0] == mp.T_FRAG for d, _ in n.sent):
+                break
+            await asyncio.sleep(0.01)
         kinds = [(d[0], a) for d, a in n.sent]
         self.assertIn((mp.T_PUNCH, ("203.0.113.9", 5000)), kinds)              # reply, so the peer's NAT has its entry too
         frags = [a for k, a in kinds if k == mp.T_FRAG]

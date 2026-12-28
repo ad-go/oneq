@@ -865,7 +865,9 @@ class OneqNode:
             p.last_punch = now
             self._udp_send(bytes([mp.T_PUNCH]) + self.me.node_id, addr)
         if p.cur is None and p.initiator and now - p.last_init >= 0.3:
-            self._send_init(p)
+            if not p.init_pending:
+                p.init_pending = True
+                asyncio.ensure_future(self._send_init(p))
         elif p.cur is not None and p.path == "relay" and now - p.last_probe >= 1.0:
             p.last_probe = now
             self._udp_send_probe(p, addr)
@@ -1045,8 +1047,12 @@ class OneqNode:
             self._send_hs(p, msg, ("relay",))
 
     def _hs_via_relay(self, p: Peer) -> bool:
-        # a forced re-handshake, or a peer with no known address (behind NAT), can only be reached through the relay
-        return (self.relay is not None or self._pick_rly(p) is not None) and (self.cfg.force_relay or p.relay_hs or p.force_hs or not p.candidates)
+        # a forced re-handshake, or a peer with no known address (behind NAT), can only be reached through the relay. A rekey that the
+        # direct handshake did not complete in `relay_after` seconds goes through the relay too: otherwise the session reaches
+        # REJECT_AFTER, expires and the peer is cut off until the relay handshake starts, `relay_after` seconds later (see engine.rs)
+        rekey_stuck = p.cur is not None and p.cur.age() >= REKEY_AFTER + self.cfg.relay_after
+        return (self.relay is not None or self._pick_rly(p) is not None) and (
+            self.cfg.force_relay or p.relay_hs or p.force_hs or not p.candidates or rekey_stuck)
 
     def _tick_peer(self, p: Peer, now: float):
         cfg = self.cfg
@@ -1258,7 +1264,7 @@ class OneqNode:
                 now = time.monotonic()
                 if now - last_full >= cfg.nat_refresh or self.nat_raw.mapped is None:
                     bound = self.udp.get_extra_info("sockname")
-                    local = (self._guess_ip(), bound[1])
+                    local = (await self._guess_ip(), bound[1])
                     old = self.nat
                     self.nat_raw = await oneqnat.classify(self.prober.transact, main, alt, local, third)
                     last_full = time.monotonic()
@@ -1421,11 +1427,14 @@ class OneqNode:
         except ValueError:
             return None
 
-    def _guess_ip(self) -> str:
+    async def _guess_ip(self) -> str:
+        """Our address towards the first relay. The name is resolved off the event loop: a slow DNS server would otherwise
+        stop the whole node (no packets read, so the peers see it disappear) for as long as the lookup takes."""
         try:
             host = urlsplit(self.cfg.relays[0]).hostname
+            found = await asyncio.get_running_loop().getaddrinfo(host, 9, family=socket.AF_INET, type=socket.SOCK_DGRAM)
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect((host, 9))
+            s.connect(found[0][4])
             ip = s.getsockname()[0]
             s.close()
             return ip
@@ -1502,7 +1511,7 @@ class OneqNode:
         if cfg.via:
             self.local_candidates.append(f"{bound[0]}:{bound[1]}")
         if not self.local_candidates:
-            self.local_candidates.append(f"{host if host != '0.0.0.0' else self._guess_ip()}:{bound[1]}")
+            self.local_candidates.append(f"{host if host != '0.0.0.0' else await self._guess_ip()}:{bound[1]}")
         if cfg.port_mapping and not cfg.via:
             self.portmapper = oneqportmap.PortMapper()
         self._update_v6()
