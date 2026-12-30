@@ -285,6 +285,25 @@ func (mn *meshNode) tick(p *peerConn, now time.Time) {
 	}
 }
 
+// confirm sends an empty DATA packet on a session this node has just initiated, as oneqnode.py's
+// _on_resp does: a responder makes the new session current only on the initiator's first packet
+// (oneqnode.py 0.0.3+), so without it the link stays silent until the next keepalive.
+func (mn *meshNode) confirm(p *peerConn) {
+	sess := p.sess.Load()
+	if sess == nil {
+		return
+	}
+	pkt, err := sess.Encrypt(nil, mData)
+	if err == nil {
+		err = mn.sendData(p, pkt)
+	}
+	if err != nil {
+		log.Printf("peer %s: confirm session: %v", p.idHex[:8], err)
+		return
+	}
+	p.lastTx.Store(time.Now().UnixNano())
+}
+
 // dispatchLoop is the single reader of the relay's WebSocket (required by gorilla/websocket); it
 // routes each frame to the peer it claims to be from and feeds the handshake/decrypt, then returns
 // decrypted TUN payloads to the caller's pump via dev.Write directly (there's only ever one TUN).
@@ -401,6 +420,7 @@ func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 		p.sess.Store(NewMSession(sendKey, recvKey, true, 1, peerIdx))
 		p.directConfirmed.Store(false)
 		log.Printf("session established with %s (initiator), after %s pending", p.idHex[:8], pendingAge)
+		mn.confirm(p)
 	case mData:
 		sess := p.sess.Load()
 		if sess == nil {

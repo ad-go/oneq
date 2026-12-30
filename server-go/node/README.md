@@ -389,6 +389,43 @@ Windows or the Mac — doing that would mean standing up a second identity/IP al
 already-running, already-verified-stable Rust client on those same machines, a real deployment
 decision left to the user rather than made here.
 
+## A relay-reachable peer livelocked forever: found 2026-12-02, fixed 2026-12-29
+
+Confirmed live on `n` and on `dev` (relay-reachable mesh members, no direct UDP path working for
+them): the peer re-sent `INIT` every few seconds, forever, each time getting a `RESP` back and
+building a fresh session — `pendingInit`/`hsRetry` gating (the fix above, 2026-11-09) does hold off
+a *blind* retry, but it does not help here because every retry *does* get answered, just with a
+session this node's own side then drops before using it. Temporary debug logging (`mesh.go`'s
+per-tick/per-handshake traces, kept in `38bb39f`) narrowed it to the responder side: a Python/Rust
+responder makes a freshly-created session (`oneqtunel.py`'s `_on_resp`/`engine.rs`'s `on_resp`)
+*current* only once the initiator sends its first packet on it — until then the responder's old
+session (or none) stays in use, and the responder keeps re-answering the same `INIT` with a new
+`RESP` instead of ever switching. This Go node's responder side matched that already; its
+*initiator* side didn't send that first confirming packet, so a responder waiting on it waited
+forever and the initiator, seeing no traffic flow, eventually judged the session dead and sent
+another `INIT` — forever. Separately, `crypto.go`'s `Decrypt` returned a `nil` plaintext for a
+valid empty (keepalive-shaped) packet, indistinguishable from an auth failure to every caller, which
+would have silently swallowed the very confirmation packet this fix adds.
+
+Fix (`direct.go`, `mesh.go`, `crypto.go`): as soon as this node installs a session it initiated —
+direct or relay — it sends one empty `DATA` packet on it right away (`meshNode.confirm`, mirroring
+`engine.rs`'s `send_payload(&io, &cfg, &mut p, b"")` at the same point), instead of waiting for the
+next 25s keepalive; `Decrypt` now gives `Open` a non-nil (empty) destination buffer so an empty
+packet decrypts to an empty *non-nil* slice rather than `nil`. `confirm_test.go` covers both: a
+responder session is confirmed by the initiator's very next frame, and a decrypted empty packet is
+never mistaken for a refused one (including on replay, which must still be refused).
+
+**Verified live** (2026-12-29/30, this exact code, built and deployed to `m`, `n` and `dock3` before
+it was committed): no recurrence over the following ~30h/265 rekey cycles per peer on any of `m`,
+`n`, `dock3` for every peer that was actually online the whole time, `dev` (`452904c4`, the other
+confirmed-livelocked peer from 2026-12-02) included — each cycling cleanly about once per
+`rekeyAfter`, not re-handshaking early. **Not verified**: a run long enough to rule out the original
+report's "takes hours/days to show up" framing with certainty (30h is a strong signal, not a proof);
+`windows` and node `i` were offline for some/all of the window, so neither is part of this count; the
+Python-side timing gap `project-oneq-state-2026-12-02`'s debug session also found (a Python
+responder renews at ~180s/`rejectAfter`, not proactively at `rekeyAfter`=120s like Go/Rust) is a
+separate, still-open, still-unexplained asymmetry, not fixed by this change.
+
 ## What's not implemented (see the project's actual node — `server/oneqnode.py` / the Rust client —
 for all of this)
 

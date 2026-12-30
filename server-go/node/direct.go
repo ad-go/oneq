@@ -120,6 +120,12 @@ func (d *directPeer) handleFrame(data []byte) {
 		d.hsMu.Unlock()
 		d.sess.Store(NewMSession(sendKey, recvKey, true, 1, peerIdx))
 		log.Printf("session established (initiator)")
+		// the responder makes the session current on our first packet: see meshNode.confirm
+		if pkt, err := d.sess.Load().Encrypt(nil, mData); err != nil {
+			log.Printf("confirm session: %v", err)
+		} else if err := d.tr.Send(pkt); err != nil {
+			log.Printf("confirm session: %v", err)
+		}
 	case mData:
 		sess := d.sess.Load()
 		if sess == nil {

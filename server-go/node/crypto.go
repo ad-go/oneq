@@ -501,7 +501,8 @@ func (s *MSession) Decrypt(pkt []byte) []byte {
 	if err != nil {
 		return nil
 	}
-	pt, err := c.Open(nil, nonce, pkt[13:], pkt[:13])
+	// dst is non-nil on purpose: an empty packet (keepalive) must not come back as nil, which means "refused"
+	pt, err := c.Open([]byte{}, nonce, pkt[13:], pkt[:13])
 	if err != nil {
 		return nil
 	}
