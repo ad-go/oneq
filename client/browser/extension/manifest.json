@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "oneq mesh",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Opens the oneq post-quantum mesh in this browser: connects through the oneq connection manager and sends the mesh addresses (and *.oneq names) through the local proxy.",
   "minimum_chrome_version": "110",
   "icons": {
