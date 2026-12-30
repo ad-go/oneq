@@ -4,11 +4,9 @@
 // adapter — Windows needs a separately installed, signed third-party driver (tap-windows6 or
 // similar) and macOS needs a kernel extension (deprecated, SIP-gated). Neither is something this
 // project can bundle or build itself. So on these two OSes this node does exactly what the real
-// Rust client already does and has done in production the whole time (client/core/src/l3.rs,
-// confirmed live against this very mesh on 2026-11-09 — pings from the real Windows and Mac clients
-// through x/y/z/m/n all at 0% loss): open an ordinary IP-only TUN device (Wintun on Windows, utun
-// on macOS, both via wireguard-go's cross-platform tun package, already a dependency) and wrap/
-// unwrap Ethernet headers in software around it.
+// Rust client already does in production (client/core/src/l3.rs): open an ordinary IP-only TUN
+// device (Wintun on Windows, utun on macOS, both via wireguard-go's cross-platform tun package,
+// already a dependency) and wrap/unwrap Ethernet headers in software around it.
 //
 // This keeps the tapDevice contract mesh.go/direct.go already use (Read returns a frame with a
 // 14-byte Ethernet header, Write accepts one) exactly as-is — those two files need no changes at

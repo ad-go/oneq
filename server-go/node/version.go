@@ -1,17 +1,19 @@
 package main
 
 // Version of oneqnode-go, independent of both the main project release and server-go's relay
-// (version.go at server-go/ root) — bump whenever this directory's behavior changes. 0.2.0
-// (2026-11-09): relay-mode mesh with session renewal/keepalive/re-discovery, handshake
-// fragmentation, NAT classification + opportunistic direct path, post-quantum TLS — the first
-// version installed anywhere real (dock3/z), still experimental. 0.3.0 (2026-12-30): proof of
-// possession (client side), periodic presence refresh, TAP/L2 replacing TUN/L3 (matching the real
-// mesh), a Windows/macOS TUN-to-L2 shim, the permanent cutover of dock3/m/n, rekey through the
-// relay before expiry and off-loop relay-name resolution, and the relay-reachable-peer livelock
-// fix (see node/README.md) — installed on dock3/m/n since 2026-12-29, this version's code included.
-// 0.4.0 (2026-12-30): pre-login enrollment (announce.go) — before logging in with a community
-// account, announces device name/serial and self-reported exit/routing capability to every
-// configured relay, proving only possession of this node's own key (pop.go's answerChallenge,
-// already used for the authenticated registration PoP); best-effort, never blocks login. New
-// flags: -device-name (default: hostname/-name), -serial, -exit-capable, -routable-net (repeatable).
+// (version.go at server-go/ root) — bump whenever this directory's behavior changes.
+//
+// Current capabilities: relay-mode mesh with session renewal/keepalive/re-discovery, handshake
+// fragmentation, NAT classification plus an opportunistic direct path, and post-quantum TLS. The
+// node proves possession of its own key client-side, refreshes its presence periodically, and
+// operates over TAP/L2 (matching the real mesh) rather than TUN/L3, with a software TUN-to-L2 shim
+// on Windows/macOS where a real TAP device isn't available. Sessions rekey through the relay
+// before expiry, relay-name resolution happens off the main loop, and a relay-reachable-peer
+// livelock is guarded against (see node/README.md for the mechanism).
+//
+// Pre-login enrollment (announce.go) announces device name/serial and self-reported exit/routing
+// capability to every configured relay before logging in with a community account, proving only
+// possession of this node's own key (pop.go's answerChallenge, already used for the authenticated
+// registration PoP); this is best-effort and never blocks login. Flags: -device-name (default:
+// hostname/-name), -serial, -exit-capable, -routable-net (repeatable).
 const Version = "0.4.0"

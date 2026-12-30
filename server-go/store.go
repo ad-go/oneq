@@ -1,7 +1,7 @@
 // Persistent storage: communities, user accounts and the node registry, backed by SQLite —
 // modernc.org/sqlite, a pure-Go driver (no cgo, no C compiler needed), so the single static
 // binary / native cross-compile story from README.md is unaffected. This replaces the in-memory
-// maps nodeStore/authStore used before (2026-11-09); meshdb.py's Store (SQLite + WAL) is the model.
+// maps nodeStore/authStore; meshdb.py's Store (SQLite + WAL) is the model.
 //
 // Sensitive values — right now just the federation HMAC secret, which used to be re-randomized on
 // every restart (breaking every federation link and invalidating every outstanding token each
@@ -26,11 +26,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Schema changes in this prototype mostly aren't migrated (no ALTER TABLE on upgrade) — a database
-// file from before 2026-11-09's admin/routes/relay-delegation/PoP work needs to be deleted and
-// recreated to pick up the columns/tables from that round. This stopped being true once this
-// prototype went to x/y/z with real data (2026-12-09): new NOT NULL columns added since then are
-// migrated additively in OpenStore (addColumnIfMissing below) instead.
+// Schema changes mostly aren't migrated (no ALTER TABLE on upgrade): a database file with an
+// outdated admin/routes/relay-delegation/PoP schema needs to be deleted and recreated to pick up
+// the current columns/tables. The exception is columns added once this prototype started running
+// against real data on x/y/z, where dropping the database in place is no longer an option: those
+// are NOT NULL and migrated additively in OpenStore (addColumnIfMissing below) instead.
 const schema = `
 CREATE TABLE IF NOT EXISTS communities (
 	name TEXT PRIMARY KEY,

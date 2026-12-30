@@ -1,27 +1,26 @@
 # oneqrelay-go (v0.1.0) — experimental
 
-A Go reimplementation of `server/oneqrelay.py`, built as a sizing/speed prototype (2026-11-09),
-**not** a replacement for the Python relay in any deployment. Versioned independently of the
-project's main release (currently 0.0.3 for the Rust client and Python server) — bump `Version` in
-`version.go` whenever this directory's behavior changes.
+A Go reimplementation of `server/oneqrelay.py`, built as a sizing/speed prototype, **not** a
+replacement for the Python relay in any deployment. Versioned independently of the project's main
+release (currently 0.0.3 for the Rust client and Python server) — bump `Version` in `version.go`
+whenever this directory's behavior changes.
 
 See also `node/` in this same directory: a companion Go reimplementation of the mesh *node*
 protocol (`server/meshproto.py`), proven to interoperate with the real Python handshake/transport
-code and tested with a real TUN interface and a real `ping` between two instances — its own
-`node/README.md` has the details. Since 2026-11-09 the two are no longer independent: the node can
-register with and mesh through this relay (`node/relayclient.go`/`node/mesh.go`), proven live with
-a real multi-node mesh (see `node/README.md`'s "Real TUN, real ping" section).
+code and tested with a real TAP interface and a real `ping` between two instances — its own
+`node/README.md` has the details. The node registers with and meshes through this relay
+(`node/relayclient.go`/`node/mesh.go`), with a real multi-node mesh verified (see
+`node/README.md`'s "Architecture: TAP, not TUN" section).
 
 ## Why
 
-A Go port of the relay turned out to be ~7 MB as a static binary with no runtime dependency (now
-~17 MB with `store.go`'s SQLite persistence — `modernc.org/sqlite` is a sizeable pure-Go port of the
-SQLite engine, but it keeps the single-binary/no-cgo/native-cross-compile property, which a cgo
-driver like SQLCipher would not), versus 32 MB for the Python package (which also needs a system
-Python3 install) and 66 MB for the same Python code compiled with Nuitka (which also brought no
-speed advantage — see the session notes for the actual numbers). `crypto/mlkem` has been in the Go
-standard library since Go 1.24, so the node side's hybrid key exchange needs no third-party crypto
-dependency either.
+A Go port of the relay is ~7 MB as a static binary with no runtime dependency (~17 MB with
+`store.go`'s SQLite persistence — `modernc.org/sqlite` is a sizeable pure-Go port of the SQLite
+engine, but it keeps the single-binary/no-cgo/native-cross-compile property, which a cgo driver
+like SQLCipher would not), versus 32 MB for the Python package (which also needs a system Python3
+install) and 66 MB for the same Python code compiled with Nuitka (which also brings no speed
+advantage). `crypto/mlkem` has been in the Go standard library since Go 1.24, so the node side's
+hybrid key exchange needs no third-party crypto dependency either.
 
 ## What's implemented, verified wire-compatible with the real Python code
 
@@ -46,8 +45,8 @@ to the real Python function and vice versa. See each file's header comment and i
 | `fed.go`'s `fedPeerManager` | `oneqadmin.py`'s `h_peer_add`/`h_peer_del` — runtime federation peer management | live: admin API adds a peer, a federation link comes up on both relays; admin API removes it, the link drops and does not reconnect |
 | `tls.go` | `pqtls.py`'s `client_context`/`server_context` + `pq_openssl.cnf` (TLS 1.3 only, X25519MLKEM768 only, no fallback) | **cross-language**: the real `pqtls.client_context()` (PQ-only OpenSSL config, no other group to fall back to) completes a handshake against this relay's `-tls-cert`/`-tls-key` HTTPS listener; the Go node's full login/register/WebSocket-connect flow (`node/tls.go`'s matching client config) completes the same way against it, cert-verified against a CA via `-relay-cafile` |
 | `secrets.go` | `oneqrelay.py`'s `load_secret`/`load_admin_password`, `oneqtotp.TotpStore`'s JSON format | live: a real base64 secret file accepted; wrong mode (644) and a too-short secret both rejected with the same messages `oneqrelay.py` gives |
-| `nodes.go`'s `handleAnnounce`/`POST /v1/c/{comm}/announce[/{nid}/challenge]`, `node/announce.go` | not present in `oneqrelay.py`/`oneqnode.py` — new in this Go prototype (2026-12-30) | live, real process to real process (`node/announce_integration_test.go`: builds and runs the real relay binary, a real `node` process announces against it over HTTP, full PoP round trip included) and against the real localhost admin page in a browser (Pending section, approve/reject, exit/route hints) |
-| `control.go`/`node/control.go`, `GET /v1/c/{comm}/n/{nid}/control`, admin `POST .../nodes/{nid}/push-config` | not present in `oneqrelay.py`/`oneqnode.py` — new in this Go prototype (2026-12-30) | live, real process to real process (`node/control_integration_test.go`: real relay binary, a real node dials the control WebSocket with a real PoP proof — a garbage proof rejected with 400, a real one accepted — then the real admin HTTP endpoint pushes `{device_name, exit_node}` and the node's socket is read back to confirm it arrived) plus a manual pass in a browser (the node edit view's new "Push config now" form: not-connected and bad-relay-urls cases) |
+| `nodes.go`'s `handleAnnounce`/`POST /v1/c/{comm}/announce[/{nid}/challenge]`, `node/announce.go` | not present in `oneqrelay.py`/`oneqnode.py` — new in this Go prototype | live, real process to real process (`node/announce_integration_test.go`: builds and runs the real relay binary, a real `node` process announces against it over HTTP, full PoP round trip included) and against the real localhost admin page in a browser (Pending section, approve/reject, exit/route hints) |
+| `control.go`/`node/control.go`, `GET /v1/c/{comm}/n/{nid}/control`, admin `POST .../nodes/{nid}/push-config` | not present in `oneqrelay.py`/`oneqnode.py` — new in this Go prototype | live, real process to real process (`node/control_integration_test.go`: real relay binary, a real node dials the control WebSocket with a real PoP proof — a garbage proof rejected with 400, a real one accepted — then the real admin HTTP endpoint pushes `{device_name, exit_node}` and the node's socket is read back to confirm it arrived) plus a manual pass in a browser (the node edit view's new "Push config now" form: not-connected and bad-relay-urls cases) |
 
 `store.go` fixed a real bug along the way: before persistence, the federation secret was random
 per process, so **every restart silently broke every federation link and invalidated every live
@@ -66,14 +65,14 @@ continuing to register correctly under these new checks (see `node/README.md`).
 - The admin page's own HTML has no forms yet for community CRUD or relay-delegation APIs above —
   they're reachable (and were verified) over HTTP, just not clickable in `adminHTML` (`admin.go`).
   Node edit (name/owner/IP/MAC, `AdminUpdateNode`), exit-node toggling, routed-network management
-  (CIDR via a node) and user accounts (add/edit role-maxnodes-password-disabled/delete, 2026-12-30,
+  (CIDR via a node) and user accounts (add/edit role-maxnodes-password-disabled/delete,
   `renderUsers`) *are* in the page now: each node row has "edit"/"download"/"delete", edit opens a
   dedicated view (not `prompt()`), and owner fields on node edit and pending-approve are dropdowns
   of the community's real accounts rather than free text. Fixed alongside the dropdowns:
   `handleAdminEditNode` never checked the new owner actually exists or had quota left (only format-
   validated it), and `handleAdminUserDel` let an account be deleted while it still owned nodes,
   leaving them with a dangling owner string — both now rejected (400/403 and 409 respectively).
-- Pre-login enrollment (2026-12-30, see the table above): a node that has never logged in proves
+- Pre-login enrollment (see the table above): a node that has never logged in proves
   possession of its own key (`pop.go`'s `MakeChallenge`/`VerifyPoP`) and announces a device name/
   serial plus self-reported exit/routing capability (`handleAnnounce`), landing as a Pending row
   (`NodeRecord.Pending`, `owner == ""`) the admin page lists under "Pending enrollment" with
@@ -87,7 +86,7 @@ continuing to register correctly under these new checks (see `node/README.md`).
   `-routable-net` (repeatable) let the operator tell it what to report, since the node does not
   probe its own routing table or reachability. Not ported to the Python node/relay or the Rust
   client.
-- Live remote configuration (2026-12-30, see the table above): the admin page can push a
+- Live remote configuration (see the table above): the admin page can push a
   device-name/serial override, a nudge to re-apply exit-node/routes NAT, or a new relay list to one
   currently-connected node. Fire-and-forget only — a node that isn't connected right now just
   doesn't get it, there's no queue or retry. **Not supported at all**: changing a node's community
@@ -96,8 +95,8 @@ continuing to register correctly under these new checks (see `node/README.md`).
   relay only, never pushed to x/y/z/m/n/o/dock3/dev. The real Linux NAT enactment
   (`node/nat_linux.go`) is further gated behind a new `-manage-nat` flag, default off, specifically
   so that upgrading a node's binary alone never changes a running host's behavior — see that file's
-  header and the version.go changelog entry for why, given m and dev already run their own manual
-  `oneq-gateway` NAT script in production.
+  header for why, given m and dev already run their own manual `oneq-gateway` NAT script in
+  production.
 - Update-checking UI (and the update-check feature itself — GitHub release polling, SHA-256
   download verification — isn't ported to Go at all; see `CLAUDE.md` for where that lives in Python/
   Rust/Flutter).
@@ -106,14 +105,15 @@ continuing to register correctly under these new checks (see `node/README.md`).
 - Federation here floods every link instead of routing to the one relay a node is actually attached
   to (the Python relay reads that from the shared SQLite registry all relays write to; this
   prototype's SQLite database is per-instance, not shared/replicated between federated relays like
-  Python's) — correct and loop-safe here, but **confirmed live (2026-11-09, cutting x/y over to
-  this relay for real) to be worse than "just more traffic" when the other end is a real
-  `oneqrelay.py`**: its own `route()` has no flood fallback at all — on an unknown destination it
-  forwards *only* to the one relay `_relay_at()` says the node is on, learned via `/fed/v1/sync`
-  (not implemented here, see below), so a real Python relay can **never** learn a node is attached
-  to this one and silently drops every frame meant for it. The symptom disappears once *both* ends
-  are this relay (it floods instead of needing that knowledge) — see `node/README.md`'s "x and y's
-  relays cut over too" section for the live repro. See `fed.go`'s header for the wire-level detail.
+  Python's) — correct and loop-safe here, but **worse than "just more traffic" when the other end
+  is a real `oneqrelay.py`**: its own `route()` has no flood fallback at all — on an unknown
+  destination it forwards *only* to the one relay `_relay_at()` says the node is on, learned via
+  `/fed/v1/sync` (not implemented here, see below), so a real Python relay can **never** learn a
+  node is attached to this one and silently drops every frame meant for it. The symptom disappears
+  once *both* ends are this relay (it floods instead of needing that knowledge) — confirmed against
+  real infrastructure: a node attached to this relay was unreachable from a peer still on a real
+  Python relay for as long as that peer stayed Python, and started working within seconds of that
+  peer's own cutover to this relay. See `fed.go`'s header for the wire-level detail.
 - Registry replication with a **Python** relay: Go relays replicate among themselves (`replicate.go`,
   `POST /fed/v1/sync`, newer `(ts, origin)` wins, deletions leave tombstones), but the wire format is not
   `oneqrelay.py`'s. Presence (who is connected where) and runtime-added peers are not replicated. Before
@@ -201,7 +201,7 @@ GOOS=linux   GOARCH=amd64 go build -o oneqrelay-go-linux .   # or darwin/amd64, 
   just reached through `requireAdmin` (the operator password) with a synthetic `claims` value
   (`asAdminClaims` in `admin.go`) instead of `requireCommAdmin`'s community bearer token — the
   handlers only ever read `claimsFrom(req).User` for the audit "by" field, so that's all they need.
-- The node "download" button (2026-12-30) sets a brand-new password on the node's owning account
+- The node "download" button sets a brand-new password on the node's owning account
   (`POST /admin/api/c/{comm}/nodes/{nid}/export`; the admin page never has the real existing one —
   only its scrypt hash is stored) and returns the full client-import settings file — including that
   real password — encrypted under a second, export-only passphrase (`exportcrypto`, AES-256-GCM +

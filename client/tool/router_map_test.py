@@ -10,7 +10,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "server"))
 import oneqportmap as pm
 
-SERIAL = "HYF4C18B08001134"   # the phone used on 2026-10-24: change it (adb devices)
+SERIAL = "HYF4C18B08001134"   # the phone used for this test: change it (adb devices)
 PORT = 47321
 LOG = []
 

@@ -270,9 +270,8 @@ type relayNode struct {
 
 // ListNodes mirrors the client side of GET /v1/c/{comm}/nodes: every member the relay knows about
 // in this community, self included (callers filter that out — see main.go's filterPeers). The
-// response is {"nodes": [...], "routes": [...], "origin": ...} (oneqrelay.py's h_list_nodes shape,
-// matched here since 2026-11-09's admin/routes/relay-delegation work — routes/origin aren't needed
-// yet by anything in this node, so they're decoded and discarded).
+// response is {"nodes": [...], "routes": [...], "origin": ...} (oneqrelay.py's h_list_nodes shape;
+// routes/origin aren't needed yet by anything in this node, so they're decoded and discarded).
 func (c *relayClient) ListNodes(community string) ([]relayNode, error) {
 	resp, err := c.do(http.MethodGet, "/v1/c/"+community+"/nodes", nil)
 	if err != nil {

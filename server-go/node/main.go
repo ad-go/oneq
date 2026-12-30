@@ -1,15 +1,14 @@
-// oneqnode-go: a minimal tunmesh-pq/v2 node (see crypto.go) with a real TUN interface, proving the
-// full data path — not just the handshake math verified in crypto_test.go, but actual IP packets
-// (a real `ping`) flowing TUN -> encrypt -> transport -> decrypt -> TUN between instances.
+// oneqnode-go: a minimal tunmesh-pq/v2 node (see crypto.go) with a real TAP interface, proving the
+// full data path — not just the handshake math verified in crypto_test.go, but actual Ethernet
+// frames (a real `ping`) flowing TAP -> encrypt -> transport -> decrypt -> TAP between instances.
 // Two modes: direct UDP P2P between exactly two instances (peer address and public key given on the
-// command line / a file — direct.go), or via a relay's /v1/relay WebSocket (2026-11-09:
-// relayclient.go logs in and registers this node's key; mesh.go discovers every other community
-// member and keeps a session per peer, routing TUN packets by the relay-allocated IPv4 destination
-// — a real many-node mesh, not just a pair). Both modes proactively renew a session before it
-// expires and send keepalives (direct.go/mesh.go, mirroring oneqtunel.py's Peer._tick) — added the
-// same day after noticing nothing did that at all, which would have made every session in this
-// file's earlier tests stop working 3 minutes in. Still missing either way: NAT traversal/STUN
-// client, fragmentation, roaming (the peer's address changing), direct/relay fallback. See README.md.
+// command line / a file — direct.go), or via a relay's /v1/relay WebSocket: relayclient.go logs in
+// and registers this node's key, and mesh.go discovers every other community member and keeps a
+// session per peer, routing frames by destination MAC — a real many-node mesh, not just a pair.
+// Both modes proactively renew a session before it expires and send keepalives (direct.go/mesh.go,
+// mirroring oneqtunel.py's Peer._tick): without this, a session stops working a few minutes in.
+// Still missing either way: NAT traversal/STUN client, roaming (the peer's address changing),
+// direct/relay fallback. See README.md.
 package main
 
 import (
@@ -461,15 +460,14 @@ func mustHexDecode(s string) []byte {
 	return b
 }
 
-// --- shared TAP setup (2026-11-09: replaces an earlier TUN/L3 implementation — see mesh.go's file
-// header and node/README.md for why: the real mesh is L2, over TAP, switching Ethernet frames, not
-// routing IP packets, and a TUN-based node can complete the handshake with a real peer but can
-// never actually exchange DATA with one). ---
+// --- shared TAP setup: the real mesh is L2, over TAP, switching Ethernet frames, not routing IP
+// packets — see mesh.go's file header and node/README.md for why a TUN-based node can complete the
+// handshake with a real peer but can never actually exchange DATA with one. ---
 
 // writeToTAP delivers a decrypted Ethernet frame to the TAP device. IFF_NO_PI means the kernel
-// never prepends anything (unlike the IFF_VNET_HDR TUN case this replaced), so this is a plain
-// write — every DATA-packet delivery path (direct.go, mesh.go) goes through this one place anyway,
-// so a from-scratch low-level fix (should TAP ever need one) would too.
+// never prepends anything (unlike IFF_VNET_HDR on a TUN device), so this is a plain write — every
+// DATA-packet delivery path (direct.go, mesh.go) goes through this one place anyway, so a
+// from-scratch low-level fix (should TAP ever need one) would too.
 func writeToTAP(dev *tapDevice, frame []byte) error {
 	_, err := dev.Write([][]byte{frame}, 0)
 	return err

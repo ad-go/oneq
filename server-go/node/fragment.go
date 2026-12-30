@@ -2,10 +2,10 @@
 // fragment()/Reassembler exactly (wire format: FRAG_HDR ">BIBB" = type(0x15) + msg_id(u32 BE) +
 // idx(u8) + total(u8), then up to FRAG_PAYLOAD bytes of the chunk). INIT (2349B) and RESP (2233B)
 // are both bigger than MAX_DGRAM (1200B), so the real Python node ALWAYS fragments them on the
-// wire — a direct-mode Go node that sent them as one raw UDP datagram (as this file did before
-// 2026-11-09) could not actually interoperate with a real Python node over UDP, only internally
-// between two Go instances (the crypto itself was still byte-compatible, see crypto_test.go — this
-// was a framing gap, not a crypto one). DATA packets are never fragmented, in Python or here.
+// wire — a direct-mode Go node that sent them as one raw UDP datagram could not actually
+// interoperate with a real Python node over UDP, only internally between two Go instances (the
+// crypto itself is still byte-compatible, see crypto_test.go — this is a framing concern, not a
+// crypto one). DATA packets are never fragmented, in Python or here.
 package main
 
 import (

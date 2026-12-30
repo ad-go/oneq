@@ -1,8 +1,8 @@
 // transport abstracts "send a protocol message to the peer" / "receive the next one from it" over
 // a raw UDP socket (direct P2P, main.go's original two-node mode): the handshake and the TUN<->wire
-// pumps for that mode work against this interface. Relay mode (2026-11-09, extended to multiple
-// peers later the same day) is many-to-one over a single WebSocket instead of one-peer-per-socket,
-// so it gets its own multiplexer, relayMux, rather than forcing the single-peer Send/Recv shape.
+// pumps for that mode work against this interface. Relay mode supports multiple peers and is
+// many-to-one over a single WebSocket instead of one-peer-per-socket, so it gets its own
+// multiplexer, relayMux, rather than forcing the single-peer Send/Recv shape.
 package main
 
 import (

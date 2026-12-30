@@ -1,10 +1,9 @@
 // Admin page: a single operator password (+ optional TOTP), wire-compatible token format with
 // server/oneqadmin.py's make_admin_token/check_admin_token ("a1." + payload + signature, same HMAC
 // scheme as the community tokens but its own namespace/payload shape — see admin_test.go for the
-// cross-language check). Scope (2026-11-09: now includes community/user CRUD, see
-// handleAdminCommAdd etc. below; 2026-12-30: the page gained a Users section — add/edit/delete,
-// with owner pickers on node edit/approve now dropdowns instead of free text, see renderUsers):
-// login, overview, node delete, and community/account management — not community add/edit/delete
+// cross-language check). Scope: login, overview, node delete, community/user CRUD (see
+// handleAdminCommAdd etc. below), and a Users section (add/edit/delete, with owner pickers on node
+// edit/approve as dropdowns instead of free text, see renderUsers) — not community add/edit/delete
 // or federation peer management from the page itself (those stay API-only, no HTML form built —
 // see server-go/README.md). Validation mirrors oneqadmin.py's
 // h_comm_add/h_comm_edit/h_comm_del/h_user_add/h_user_edit/h_user_del and meshdb.py's
@@ -1181,8 +1180,7 @@ function openEdit(comm, id) {
 }
 // renderExitHint/renderRoutesHint surface nodes.go's handleAnnounce self-report (device_name,
 // exit_capable, routable_nets — never logged in, proved only by key possession) next to the
-// operator's own exit-node/routes controls built earlier (2026-12-30): informational and
-// suggestion only, "take it into account" per the request that asked for this, not an enforced
+// operator's own exit-node/routes controls: informational and suggestion only, not an enforced
 // policy — the operator still has the final say, same as everywhere else on this page.
 function renderExitHint(n) {
   const el = document.getElementById('editExitHint');

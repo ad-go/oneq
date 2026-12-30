@@ -399,8 +399,8 @@ func handleAnnounce(store *Store, popSecret []byte) http.HandlerFunc {
 }
 
 // handleListNodes mirrors h_list_nodes: {"nodes": [...members()...], "routes": [...], "origin": ...}
-// — a richer shape than a bare node array, matched here (not the bare array this prototype used
-// before 2026-11-09) so relayclient.go's real wire format matches oneqrelay.py's.
+// — a richer shape than a bare node array, matched here so relayclient.go's real wire format
+// matches oneqrelay.py's.
 func handleListNodes(store *Store, reg *registry, origin string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")

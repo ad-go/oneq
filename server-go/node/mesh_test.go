@@ -8,13 +8,13 @@ import (
 	"time"
 )
 
-// TestInitiatorDecisionUsesRawPub guards against a real bug found 2026-11-09 installing on real
-// infrastructure: addPeer used to decide initiator/responder by comparing NodeID() (the SHA-256
-// hash of the public key), while oneqnode.py (self.me.pub < pub, line ~1155) and the Rust client
-// (engine.rs's me_pub < m.pub_key) both compare the raw public key. A hash's byte order has no
-// relation to its input's, so the two rules could and did disagree — with a real peer, both sides
-// each concluding "I'm the responder" and nobody ever sending the first INIT. This constructs a
-// pub deliberately chosen so the two rules disagree, and checks addPeer follows the raw-pub rule.
+// TestInitiatorDecisionUsesRawPub guards against addPeer deciding initiator/responder by comparing
+// NodeID() (the SHA-256 hash of the public key) instead of the raw public key, which is what
+// oneqnode.py (self.me.pub < pub, line ~1155) and the Rust client (engine.rs's me_pub < m.pub_key)
+// both compare. A hash's byte order has no relation to its input's, so the two rules can disagree —
+// with a real peer, both sides each concluding "I'm the responder" and nobody ever sending the
+// first INIT. This constructs a pub deliberately chosen so the two rules disagree, and checks
+// addPeer follows the raw-pub rule.
 func TestInitiatorDecisionUsesRawPub(t *testing.T) {
 	me, err := GenerateIdentity()
 	if err != nil {
@@ -126,14 +126,13 @@ func TestAcceptFrameRejectsSpoofedMAC(t *testing.T) {
 	}
 }
 
-// TestTickDoesNotRetryWhileInitPending guards against a real livelock found 2026-11-09 installing
-// on real infrastructure: tick() used to retry an INIT purely on hsRetry spacing, with no regard for
-// whether the previous one was ever answered. Under any round trip slower than hsRetry (5s) — seen
-// for real, a relay busy with several peers' renewals at once — every retry discards the one
-// in-flight reply that would have succeeded, forever: a session that can never actually renew. This
-// checks tick() does NOT send another INIT while one from less than initPendingTimeout ago is still
-// outstanding (pendingInit != nil) — if it did, sendInit would call mn.mux.SendTo on a nil mux here
-// and panic, same technique as TestInitiatorDecisionUsesRawPub.
+// TestTickDoesNotRetryWhileInitPending guards against tick() retrying an INIT purely on hsRetry
+// spacing, with no regard for whether the previous one was ever answered. Under any round trip
+// slower than hsRetry (5s) — e.g. a relay busy with several peers' renewals at once — every retry
+// discards the one in-flight reply that would have succeeded, forever: a session that can never
+// actually renew. This checks tick() does NOT send another INIT while one from less than
+// initPendingTimeout ago is still outstanding (pendingInit != nil) — if it did, sendInit would call
+// mn.mux.SendTo on a nil mux here and panic, same technique as TestInitiatorDecisionUsesRawPub.
 func TestTickDoesNotRetryWhileInitPending(t *testing.T) {
 	me, err := GenerateIdentity()
 	if err != nil {

@@ -1,40 +1,37 @@
-// mesh.go: relay mode's multi-peer support (2026-11-09) — a meshNode discovers every other member
-// of the community via the relay's node list, decides per pair who initiates (comparing the raw
-// public key, not its node-id hash — see TestInitiatorDecisionUsesRawPub's header for why that
-// distinction is load-bearing; both sides compute this independently, so no coordination/flag is
-// needed as it was for the two-node direct-UDP mode's -initiate), and runs the handshake for each
-// peer over the relay's multiplexed WebSocket (relayMux, transport.go).
+// mesh.go: relay mode's multi-peer support — a meshNode discovers every other member of the
+// community via the relay's node list, decides per pair who initiates (comparing the raw public
+// key, not its node-id hash — see TestInitiatorDecisionUsesRawPub's header for why that distinction
+// is load-bearing; both sides compute this independently, so no coordination/flag is needed as it
+// was for the two-node direct-UDP mode's -initiate), and runs the handshake for each peer over the
+// relay's multiplexed WebSocket (relayMux, transport.go).
 //
 // This is an L2 switch, not an L3 router, matching the real mesh: ARCHITECTURE.md calls it
 // explicitly "o rețea Ethernet virtuală (L2, TAP)", and oneqnode.py "comută cadre Ethernet între
-// TAP și sesiuni" (switches Ethernet frames between its TAP device and sessions) — this node
-// originally used a TUN device and routed raw IP packets by destination address instead, which let
-// every earlier Go-to-Go test in this file's history pass (both sides shared the same wrong
-// assumption) while being structurally unable to exchange DATA with any real Python/Rust peer, found
-// only once a real handshake finally succeeded against one (node/README.md has the full story).
-// TAP frames are routed by destination MAC (byMAC — mac_owner in oneqnode.py); unicast to a known
-// MAC goes to exactly that peer (sendFrameTo), anything else — broadcast, multicast, or a unicast
-// MAC nobody here has learned — is flooded to every peer (floodFrame), same as a real switch. There
-// is deliberately no ARP-proxy logic anywhere: ARP works because the real kernel on each end
-// answers it natively over the tunnel, once its request/reply frame is switched there like any
-// other frame.
+// TAP și sesiuni" (switches Ethernet frames between its TAP device and sessions). A node built
+// around a TUN device that routed raw IP packets by destination address instead would pass
+// Go-to-Go tests against itself (both sides sharing the same assumption) while being structurally
+// unable to exchange DATA with any real Python/Rust peer — see node/README.md for the full
+// reasoning. TAP frames are routed by destination MAC (byMAC — mac_owner in oneqnode.py); unicast
+// to a known MAC goes to exactly that peer (sendFrameTo), anything else — broadcast, multicast, or
+// a unicast MAC nobody here has learned — is flooded to every peer (floodFrame), same as a real
+// switch. There is deliberately no ARP-proxy logic anywhere: ARP works because the real kernel on
+// each end answers it natively over the tunnel, once its request/reply frame is switched there
+// like any other frame.
 //
-// Session maintenance (added later the same day) mirrors oneqtunel.py's Peer._tick: a session
-// older than REKEY_AFTER (120s, well before the hard REJECT_AFTER cutoff at 180s in crypto.go) is
-// proactively renewed by the initiator side, retried every HS_RETRY (5s) until it lands; an
-// established session gets an empty keepalive DATA packet if nothing else has been sent in
-// KEEPALIVE (25s). Without this, every session in the earlier same-day mesh tests would have simply
-// stopped working 3 minutes in — short enough that it was never hit by those tests, but a real gap.
+// Session maintenance mirrors oneqtunel.py's Peer._tick: a session older than REKEY_AFTER (120s,
+// well before the hard REJECT_AFTER cutoff at 180s in crypto.go) is proactively renewed by the
+// initiator side, retried every HS_RETRY (5s) until it lands; an established session gets an empty
+// keepalive DATA packet if nothing else has been sent in KEEPALIVE (25s). Without this, a session
+// would simply stop working 3 minutes in.
 //
-// Opportunistic direct path (added even later the same day): if a peer reported a usable endpoint
-// (its own NAT classification — nat.go — said "open"/"cone"/"port-restricted", so the address is
-// reusable by someone else), DATA is sent both via the relay and as a probe straight to that
-// address over directConn; once a DATA packet actually arrives back from the peer over that direct
-// path, sendData switches to sending only that way, falling back to relay+re-probe if it goes
-// quiet for DIRECT_STALE (oneqtunel.py's constant). The handshake itself always happens over the
-// relay — only the data plane moves, which keeps this far simpler than oneqtunel.py's full
-// candidate-gathering/hole-punching Peer class while still cutting relay load once two peers can
-// actually reach each other.
+// Opportunistic direct path: if a peer reported a usable endpoint (its own NAT classification —
+// nat.go — said "open"/"cone"/"port-restricted", so the address is reusable by someone else), DATA
+// is sent both via the relay and as a probe straight to that address over directConn; once a DATA
+// packet actually arrives back from the peer over that direct path, sendData switches to sending
+// only that way, falling back to relay+re-probe if it goes quiet for DIRECT_STALE (oneqtunel.py's
+// constant). The handshake itself always happens over the relay — only the data plane moves, which
+// keeps this far simpler than oneqtunel.py's full candidate-gathering/hole-punching Peer class
+// while still cutting relay load once two peers can actually reach each other.
 package main
 
 import (
@@ -101,10 +98,9 @@ func newMeshNode(me *Identity, myMAC []byte, mux *relayMux, dev *tapDevice, dire
 
 // sendHandshakeMsg mirrors oneqtunel.py's Peer._send_hs for the relay path: INIT (2349B) and RESP
 // (2233B) both exceed oneqrelay.py's own RELAY_MAX_MSG (2048B) — the real relay closes the
-// WebSocket with code 1009 ("message too big") on anything bigger, found live installing on dock3
-// 2026-11-09 — so the real node always fragments them (fragment.go), over the relay exactly like
-// over UDP. This was wrongly assumed unnecessary here ("no MTU to split around" over a WS frame)
-// until that real close code proved otherwise.
+// WebSocket with code 1009 ("message too big") on anything bigger — so the real node always
+// fragments them (fragment.go), over the relay exactly like over UDP, even though a WebSocket
+// frame has no MTU of its own to split around.
 func (mn *meshNode) sendHandshakeMsg(peerID, msg []byte) error {
 	chunks, err := Fragment(msg)
 	if err != nil {
@@ -262,13 +258,13 @@ func (mn *meshNode) tick(p *peerConn, now time.Time) {
 	}
 	if p.initiator && (sess == nil || sess.Age() >= rekeyAfter) {
 		p.hsMu.Lock()
-		// Found live, 2026-11-09: a blind "retry every hsRetry regardless of whether the last INIT
-		// got an answer yet" livelocks under any load that pushes the round trip past hsRetry (seen
-		// for real: a relay busy with several peers' renewals at once) — every retry discards the
-		// one in-flight reply that would have succeeded, forever. oneqnode.py avoids this with
-		// init_pending, only sending another INIT once the last one is answered; this mirrors that,
-		// with initPendingTimeout as a bounded fallback for a reply that's genuinely lost, not just
-		// slow (oneqnode.py instead relies on T_PUNCH nudging the other side, not ported here).
+		// A blind "retry every hsRetry regardless of whether the last INIT got an answer yet"
+		// livelocks under any load that pushes the round trip past hsRetry (e.g. a relay busy with
+		// several peers' renewals at once) — every retry discards the one in-flight reply that
+		// would have succeeded, forever. oneqnode.py avoids this with init_pending, only sending
+		// another INIT once the last one is answered; this mirrors that, with initPendingTimeout as
+		// a bounded fallback for a reply that's genuinely lost, not just slow (oneqnode.py instead
+		// relies on T_PUNCH nudging the other side, not ported here).
 		due := now.Sub(p.lastInit) >= hsRetry && (p.pendingInit == nil || now.Sub(p.lastInit) >= initPendingTimeout)
 		p.hsMu.Unlock()
 		if due {

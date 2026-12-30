@@ -1,8 +1,7 @@
 // GET /v1/health: mirrors oneqrelay.py's h_health exactly ({"status":"ok","origin":...,"peers":...,
 // "links":[...]} plus an optional "stun" object) — unauthenticated, used by the Docker healthcheck
 // script (/usr/local/bin/healthcheck's "oneqrelay (/v1/health) nu raspunde ok" check) and by anything
-// else that wants a cheap liveness probe. This relay never had the route at all until 2026-11-13,
-// so every real deployment's healthcheck had been failing continuously since the Go cutover.
+// else that wants a cheap liveness probe.
 package main
 
 import (

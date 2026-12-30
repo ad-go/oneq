@@ -1,7 +1,7 @@
 // Token and password format wire-compatible with meshdb.py (make_token/parse_token/hash_password/
 // check_password): a oneq login token or password hash created by the real Python relay verifies
 // here unchanged, and vice versa — see auth_test.go for a cross-language round trip. Accounts are
-// persisted via Store (store.go, SQLite) since 2026-11-09. Scope: login + bearer-token auth only;
+// persisted via Store (store.go, SQLite). Scope: login + bearer-token auth only;
 // no TOTP second factor for community accounts (the separate admin login in admin.go has one), no
 // per-account node quota enforcement beyond what's checked here.
 package main
