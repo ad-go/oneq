@@ -295,13 +295,41 @@ class _HomePageState extends State<HomePage> {
             Card(
               child: ListTile(
                 title: Text('${s.ip}/${s.prefix}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text('${s.community} · MTU ${s.mtu} · relay ${s.relayConnected ? "connected" : "down"}\n'
+                subtitle: Text('${s.community} · MTU ${s.mtu}\n'
                     '↑ ${fmtBytes(s.txBytes)}   ↓ ${fmtBytes(s.rxBytes)}'
-                    '${s.natType.isEmpty ? "" : "\nNAT: ${s.natType}${s.natPublic.isEmpty ? "" : " · ${s.natPublic}"}"}'
                     '${s.message.isEmpty ? "" : "\n${s.message}"}'),
                 isThreeLine: true,
               ),
             ),
+            if (c.settings.relayList.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('Relays', style: Theme.of(context).textTheme.titleMedium),
+              Card(
+                margin: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  for (final r in c.settings.relayList)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        r == s.relayUrl && s.relayConnected ? Icons.cloud_done : Icons.cloud_queue,
+                        color: r == s.relayUrl && s.relayConnected ? Colors.green : Colors.grey,
+                      ),
+                      title: Text(r),
+                      subtitle: Text(r == s.relayUrl ? (s.relayConnected ? 'Connected' : 'Disconnected') : 'Standby'),
+                    ),
+                  if (s.natType.isNotEmpty)
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.router),
+                      title: Text('NAT: ${s.natType}'),
+                      subtitle: Text([
+                        if (s.natPublic.isNotEmpty) 'public ${s.natPublic}',
+                        if (s.natInbound != null) (s.natInbound! ? 'inbound reachable' : 'inbound not reachable'),
+                      ].join('  ·  ')),
+                    ),
+                ]),
+              ),
+            ],
             if (s.peers.any((p) => p.exitNode)) ...[
               const SizedBox(height: 8),
               Text('Exit nodes', style: Theme.of(context).textTheme.titleMedium),
