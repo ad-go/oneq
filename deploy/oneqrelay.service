@@ -1,3 +1,5 @@
+# STALE (2026-12-31): ExecStart below launches the Python relay (server/oneqrelay.py), which has been removed from the
+# repository; server-go is now the only relay implementation. Update ExecStart to the Go relay binary before using this unit.
 [Unit]
 Description=oneqrelay: federated registry + relay for the oneq mesh (behind a PQ-only TLS reverse proxy)
 After=network-online.target

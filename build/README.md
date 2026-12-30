@@ -4,9 +4,9 @@
 
 | Folder | Contents | Built with |
 |---|---|---|
-| `windows/` | `oneq-node-windows-x64.msi` (and `oneq-server-...` when built) | `cargo build --release -p oneq-core --bin oneqclient` and `--lib`; `cd client/app && flutter build windows --release`; copy `client/target/release/oneq_core.dll` into `client/app/build/windows/x64/runner/Release/`; `python client/windows/build-msi.py --edition node --appdir <Release folder> --out client/dist-packages/oneq-node-windows-x64.msi` |
+| `windows/` | `oneq-node-windows-x64.msi` | `cargo build --release -p oneq-core --bin oneqclient` and `--lib`; `cd client/app && flutter build windows --release`; copy `client/target/release/oneq_core.dll` into `client/app/build/windows/x64/runner/Release/`; `python client/windows/build-msi.py --appdir <Release folder> --out client/dist-packages/oneq-node-windows-x64.msi` |
 | `macos/` | `oneq-node-macos-arm64.tar.gz`, `oneq-node-macos-x64.tar.gz` (`oneq-macos/`: `install.sh`, `uninstall.sh`, `oneqclient-ARCH`) | `client/macos/cross-build.sh` (do not run `cargo` or commit meanwhile) |
-| `debian/` | `oneqnode`, `oneqrelay`, `oneq-server` `.deb` (Debian 13, amd64) | in a Debian 13 chroot: `VERSION=0.0.1 PIP=<venv>/bin/pip OUT=<dir> bash packaging/build-debs.sh`; copy the result to `dist/` |
+| `debian/` | the `oneqnode`/`oneqrelay`/`oneq-server` `.deb`s committed here are from the last Python-based build (removed along with that source, `packaging/build-debs.sh` deleted); not currently rebuildable | n/a — no Go-based `.deb` exists yet |
 | `android/` | `app-release.apk` (arm64, signed with the debug key) | `cargo ndk -t arm64-v8a build --release -p oneq-core --lib`, copy `liboneq_core.so` to `client/app/android/app/src/main/jniLibs/arm64-v8a/`, `cd client/app && flutter build apk --release` |
 | `browser/` | `oneq-browser-chromium-VERSION.zip`, `oneq-browser-firefox-VERSION.zip`, `store-listing/` | `client/browser/build-store.py` (run by `collect.sh`) |
 

@@ -1,60 +1,25 @@
-# VPN post-cuantic: rețea oneq (oneqrelay/oneqnode) și punct-la-punct oneqtunel
+# VPN post-cuantic: rețea oneq (oneqrelay/oneqnode)
 
-# Două moduri de lucru
-
-1. **Rețea oneq L2 cu utilizatori și parole (recomandat):** `oneqrelay` (servere federate) + `oneqnode` (noduri L2/TAP), IP/MAC alocate automat. Descrierea completă: [ARCHITECTURE.md](ARCHITECTURE.md).
-2. **Punct-la-punct (`oneqtunel.py`):** un tunel L3 între două noduri cu chei schimbate manual; secțiunile de mai jos.
+`oneqrelay` (servere federate) + `oneqnode` (noduri L2/TAP), IP/MAC alocate automat. Descrierea completă: [ARCHITECTURE.md](ARCHITECTURE.md).
+Implementarea actuală a relay-ului și nodului este în Go (`server-go/`, `server-go/node/`); vezi `server-go/README.md` și `server-go/node/README.md` pentru construire, rulare și testare.
 
 Instalarea clienților (Windows, macOS, Debian, Android), cu exemple de comenzi: [client/README.md](client/README.md#installing-a-client-examples).
 
-## Pachete Debian (Debian 13, amd64)
+## Pachete Debian
 
-Două pachete, `oneqrelay` și `oneqnode`, instalează aplicația în **`/opt/oneq/relay`** și **`/opt/oneq/node`** (bibliotecile Python incluse), cu comenzile legate în `/usr/bin`, și o configurează din fișiere reale:
-
-| Fișier | Rol |
-|---|---|
-| `/etc/oneq/relay.conf` | configurarea oneqrelay (INI, secțiunea `[relay]`): `id`, `listen`, `db`, `secret_file`, `federation_peers`, `cert`/`key`, `init` |
-| `/etc/oneq/node.conf` | configurarea oneqnode: `[defaults]` plus câte o secțiune `[NUME]` per nod (`relays`, `community`, `user`, `key_file`, `password_file`, `advertise`, …) |
-
-Opțiunile din linia de comandă le suprascriu; o opțiune scrisă greșit oprește serviciul cu un mesaj clar. Cheile și parolele nu stau în aceste fișiere, ci în fișiere separate (`/etc/oneq/relay.secret`, `/etc/oneq/node-NUME.key`, `node-NUME.password`, mod 0600), referite prin cale.
-
-```sh
-sudo apt install ./oneq-server_0.0.1_all.deb ./oneqnode_0.0.1_amd64.deb ./oneqrelay_0.0.1_amd64.deb    # server: nod + relay (doar nod: ./oneqnode_0.0.1_amd64.deb); sau din depozitul apt (repo/README.md)
-sudo oneqrelay-admin community-add lan 10.50.0.0/24
-sudo oneqrelay-admin user-add lan alice --role admin
-sudo oneqnode-init lan --relay https://r1.example.org --community lan --user alice
-```
-
-Serviciile pornesc sub systemd sau supervisord (detectat, sau `init =` în fișierul de configurare). Construire: `packaging/build-debs.sh`; depozit semnat: `packaging/make-repo.sh` + `packaging/sign-repo.sh`; teste: `packaging/{smoke,service,repo}-test.sh`.
-Depozitul apt semnat este în Gitea, `ad-go/oneq-apt` (0.0.1, trixie/amd64; cheia `oneq-archive-keyring.gpg`, amprenta `4C33 A0A0 1EC9 798B 53EE 638D 1F87 9861 4F16 22ED`); `oneq.sources` conține un URL substituent (`https://apt.example.org/oneq`) până când directorul e servit de un server web.
+Pachetele Debian `oneqrelay`/`oneqnode` (și scripturile de construire/semnare a depozitului apt pentru ele) au fost scoase o dată cu implementarea Python pe care o împachetau; nu există încă un
+echivalent pentru `server-go`/`server-go/node`. Mecanica generică de depozit apt (`packaging/make-repo.sh`, `packaging/sign-repo.sh`, `packaging/repo-test.sh`) a rămas și poate servi pachete .deb
+construite din Go, odată create.
 
 ## Rețea oneq: pornire rapidă
 
-```sh
-# 1. Același secret al federației pe toate oneqrelay-urile
-server/oneqrelay.py gen-secret > federation.secret && chmod 600 federation.secret
+Pornirea unui relay și a unui nod, cu toate comenzile administrative (`community-add`, `user-add`, `route-add`, `nat-check` etc.): vezi `server-go/README.md` (relay) și `server-go/node/README.md`
+(nod) pentru construire din sursă și exemple reale; binarele păstrează, intenționat, aceeași suprafață de comandă ca implementarea originală.
 
-# 2. Pe primul oneqrelay: comunitate și utilizatori (parola din fișier / $TUNMESH_PASSWORD / prompt, niciodată din argumente)
-server/oneqrelay.py admin --db r1.db --id r1 --secret-file federation.secret community-add lan 10.50.0.0/24
-server/oneqrelay.py admin --db r1.db --id r1 --secret-file federation.secret user-add lan alice --role admin --password-file alice.pw
-server/oneqrelay.py admin --db r1.db --id r1 --secret-file federation.secret list
-
-# 3. Pornești oneqrelay-urile (TLS 1.3 doar X25519MLKEM768); conturile și nodurile se replică între ele
-server/oneqrelay.py run --id r1 --db r1.db --secret-file federation.secret --listen 0.0.0.0:8443     --cert fullchain.pem --key privkey.pem --fed-peer https://r2.example.org:8443 --cafile ca.pem
-server/oneqrelay.py run --id r2 --db r2.db --secret-file federation.secret ... --fed-peer https://r1.example.org:8443
-
-# 4. Pe fiecare nod: cheie proprie, apoi intri în comunitate (IP și MAC vin de la oneqrelay)
-server/oneqnode.py genkey --key node.key
-server/oneqnode.py run --key node.key --relay https://r1.example.org:8443 --relay https://r2.example.org:8443     --community lan --user alice --password-file alice.pw --name laptop --advertise 203.0.113.5:51820 --listen 0.0.0.0:51820
-```
-
-- Mai multe `--relay` = failover automat. Un `oneqnode` rămâne în rețea și când toate oneqrelay-urile cad.
-- Administrarea (`server/oneqrelay.py admin`): `community-add`, `community-subnet`, `user-add`, `user-passwd`, `user-disable`, `user-enable`, `user-del`, `node-del`, `relay-grant`, `relay-revoke`, `route-add`, `route-del`, `list`.
-  Schimbarea parolei sau dezactivarea revocă imediat toate token-urile contului, pe toată federația. `community-subnet COMUNITATE 10.10.10.0/24` mută comunitatea pe alt subnet: fiecare nod primește o adresă nouă (MAC-urile, cheile, utilizatorii și rutele rămân)
+- Mai multe `--relay` = failover automat. Un nod rămâne în rețea și când toate relay-urile cad.
+- Schimbarea parolei sau dezactivarea unui cont revocă imediat toate token-urile, pe toată federația. `community-subnet COMUNITATE 10.10.10.0/24` mută comunitatea pe alt subnet: fiecare nod primește o adresă nouă (MAC-urile, cheile, utilizatorii și rutele rămân)
   și o preia la repornire; se refuză dacă noul subnet e prea mic sau acoperă o rută.
-- Legat la adresa unei interfețe existente: `server/oneqnode.py run ... --via IFACE`. Interfața rămâne a procesului care o ține (nu se partajează); `oneqnode` își face propriul TAP.
-- Producție: `deploy/oneqrelay.service`, `deploy/oneqnode@.service`, `deploy/nginx-oneqrelay.conf`, `deploy/oneqnode.env.example`.
-- Teste oneq: `test_mesh_core.py`, `test_oneqrelay.py`, `test_oneqnode.py` (fără root), `sudo python3 test_e2e_mesh.py` (TAP reale, 2 oneqrelay + 3 oneqnode în namespace-uri: direct, relay forțat prin federație, fallback + failover + revenire, conturi).
+- Producție: `deploy/oneqrelay.service`, `deploy/oneqnode@.service`, `deploy/nginx-oneqrelay.conf`, `deploy/oneqnode.env.example` (scrise pentru lansarea directă a scripturilor Python; au nevoie de actualizare pentru binarele Go înainte de a fi folosite ca atare).
 
 ---
 
@@ -78,9 +43,9 @@ Gatewayul este un nod obișnuit cu `ip_forward` și NAT (`deploy/oneq-gateway`, 
 
 ## Relay pe Windows și macOS
 
-Pachetele pentru Windows și macOS (`client/package-desktop.py`) conțin și nodul, și relay-ul (cu Python 3.13 / OpenSSL 3.5 propriu): `oneqclient relay init`, apoi
-`oneqclient relay install` (serviciu Windows `oneqrelay` / daemon launchd), vezi `client/README.md`. Pe Android nu există relay (doar nodul): relay-ul e în Python.
-`oneqrelay init --dir DIR --name HOST` face aceeași configurare pe orice mașină fără pachetul Debian.
+Pachetele pentru Windows și macOS conțineau, pe lângă nod, și o ediție „server” care împacheta relay-ul Python (3.13 / OpenSSL 3.5 propriu) pentru instalare locală
+(`oneqclient relay init`/`relay install`). Acea ediție a fost scoasă o dată cu relay-ul Python pe care îl împacheta (vezi `client/windows/build-msi.py`, acum doar ediția
+nod); pachetele pentru Windows și macOS conțin de-acum doar nodul. Pe Android nu a existat niciodată relay.
 
 ## Pagina de administrare a oneqrelay
 
@@ -120,19 +85,18 @@ CSP strict fără resurse externe, fiecare modificare apare în jurnal cu adresa
 
 ## Dovada de posesie a cheii nodului
 
-`node_id` este hash-ul cheii publice, iar cheile publice nu sunt secrete (lista de membri le arată). Fără o dovadă, oricine are un token (modul punct-la-punct) sau un cont
-(rețeaua oneq) ar putea înregistra cheia altcuiva cu adrese proprii sau ar putea ocupa `node_id`-ul înainte de proprietar. Cheile nodurilor sunt chei KEM (X25519 + ML-KEM-768), nu chei de
-semnătură, deci dovada e o **provocare** pe care o deschide doar deținătorul cheii private (`oneqpop.py`):
+`node_id` este hash-ul cheii publice, iar cheile publice nu sunt secrete (lista de membri le arată). Fără o dovadă, oricine are un cont al rețelei oneq ar putea înregistra
+cheia altcuiva cu adrese proprii sau ar putea ocupa `node_id`-ul înainte de proprietar. Cheile nodurilor sunt chei KEM (X25519 + ML-KEM-768), nu chei de
+semnătură, deci dovada e o **provocare** pe care o deschide doar deținătorul cheii private:
 
-1. Nodul cere `POST /v1/c/<comunitate>/nodes/<id>/challenge` (modul punct-la-punct: `POST /v1/nodes/<id>/challenge`) cu cheia publică.
+1. Nodul cere `POST /v1/c/<comunitate>/nodes/<id>/challenge` cu cheia publică.
 2. Serverul încapsulează ML-KEM către cheia nodului, face un schimb X25519 efemer–static și sigilează un secret `R = HMAC(cheia_serverului, nonce | exp | node_id)`. **Nu ține stare**:
    la federație, `cheia_serverului` e derivată din secretul comun, deci orice relay verifică o provocare făcută de altul.
 3. Nodul deschide provocarea și răspunde cu `HMAC(R, "proof" | node_id | nonce | exp)`, trimis în `PUT` ca `pop` (valabil 60 s și reutilizat până aproape de expirare).
 
 Reguli: un nod înregistrat o dată cu dovadă **nu mai poate fi actualizat fără dovadă** (apără și împotriva coborârii în grad); `--require-pop` (`require_pop = yes`) refuză orice
-înregistrare fără dovadă; un administrator poate reseta un `node_id` ștergând nodul. În modul punct-la-punct, și slotul de relay WebSocket al unui nod verificat cere dovada
-(`X-Oneq-Pop`). Un relay care nu cunoaște provocarea răspunde 404, iar nodul face o înregistrare simplă (compatibilitate). Dovada nu acoperă restul cererii: apără de cine **nu** are cheia, nu de un
-atacator care citește fluxul TLS. Clientul Rust și cel Python implementează același protocol. Pachetul `oneqrelay` depinde de `cryptography` (ML-KEM).
+înregistrare fără dovadă; un administrator poate reseta un `node_id` ștergând nodul. Un relay care nu cunoaște provocarea răspunde 404, iar nodul face o înregistrare simplă (compatibilitate).
+Dovada nu acoperă restul cererii: apără de cine **nu** are cheia, nu de un atacator care citește fluxul TLS. Clientul Rust și nodul implementează același protocol.
 
 ## Noduri în spatele NAT
 
@@ -181,16 +145,13 @@ pachete. Când sosește un pachet de la celălalt capăt, „gaura” e folosit�
 înregistrate de el (o adresă falsificată nu declanșează un handshake de 2 KB spre un terț). Între un nod `open`/`cone` și oricine, se
 păstrează încercările continue de dinainte.
 
-**Teste** (`test_nat_sim.py`, ca root pe Linux cu NAT-uri reale simulate: namespace-uri + nftables, 15 ms latență pe fiecare legătură):
-clasificarea pentru open, port-restricted (`masquerade`), symmetric (`masquerade random`), cone (SNAT/DNAT static) și UDP blocat;
-perechi de noduri: port-restricted ↔ port-restricted (cazul greu), port-restricted ↔ cone, symmetric ↔ cone, open ↔ symmetric
-se conectează direct, symmetric ↔ port-restricted merge pe relay imediat; aceleași cazuri între **clientul Rust** (compilat pentru Linux cu Zig)
-și nodul Python, în ambele ordini de roluri, plus Rust ↔ Rust. Fără latență (0,1 ms) două NAT-uri Linux se „otrăvesc” reciproc
-(artefact de laborator: pe internet latența separă pachetele), de aceea testul cere `tc netem`.
+**Teste.** Suita care simula NAT-uri reale ca root pe Linux (namespace-uri + nftables, 15 ms latență pe fiecare legătură) clasificarea pentru open,
+port-restricted (`masquerade`), symmetric (`masquerade random`), cone (SNAT/DNAT static) și UDP blocat, și toate perechile de rol între **clientul Rust**
+(compilat pentru Linux cu Zig) și nod, a fost eliminată o dată cu nodul Python pe care îl exercita; nu are încă un înlocuitor pentru nodul Go.
 
 **Deschiderea automată a unui port pe router (PCP, NAT-PMP, UPnP).** Dacă NAT-ul nu e `open`, nodul cere routerului de acasă să
 redirecționeze portul UDP al nodului: întâi PCP (RFC 6887, UDP 5351 pe gateway), apoi NAT-PMP (RFC 6886), apoi UPnP IGD (descoperire SSDP,
-`AddPortMapping` prin SOAP; `oneqportmap.py` și `client/core/src/portmap.rs`, aceeași logică). Maparea se reînnoiește la jumătatea duratei și
+`AddPortMapping` prin SOAP; `client/core/src/portmap.rs`). Maparea se reînnoiește la jumătatea duratei și
 se șterge la oprire. Nodul **nu pretinde** că e deschis pe baza răspunsului routerului: cere relay-ului să sondeze adresa externă a mapării dintr-un
 port necontactat (`nat-test`) și abia dacă răspunsul vine publică `open` (cu `via: pcp|natpmp|upnp`); celelalte noduri încearcă atunci adresa direct,
 fără hole punching. Un răspuns UPnP se acceptă numai de la o adresă privată/link-local, cu `LOCATION` și URL-ul de control pe aceeași adresă (un
@@ -216,119 +177,21 @@ motive de NAT. `--no-ipv6` (`ipv6 = no`) le oprește.
 sondă, nodul scrie un avertisment.
 
 
-# Modul 2: punct-la-punct (oneqtunel)
+# (eliminat) Modul 2: punct-la-punct (oneqtunel)
 
-Proiect educațional, **fără audit criptografic independent**.
-
-- **Handshake:** X25519 + ML-KEM-768 (secretul ML-KEM înaintea celui X25519 în fiecare KDF), 2 mesaje:
-  `INIT` 2329 B, `RESP` 2225 B, fragmentate la nivel de aplicație (≤ 1200 B/datagramă).
-- **Date:** ChaCha20-Poly1305, contor pe 64 de biți, fereastră anti-replay de 1024. Rekey la 120 s, respingere la 180 s, keepalive la 25 s.
-- **Descoperire:** API HTTPS de întâlnire (`rendezvous_server.py`), TLS 1.3 **doar** X25519MLKEM768, fără fallback.
-- **Relay:** dacă după ~10 s nu există sesiune directă, datagramele merg opace printr-un WebSocket (`wss://…/v1/relay`). Tunelul revine singur pe calea directă (probă la 20 s).
-- `LABEL`: `tunsec-pq/v1 …` (constanta de fir a modului punct-la-punct). Orice schimbare de protocol primește o versiune nouă.
-
-## Cerințe
-
-Python legat de **OpenSSL ≥ 3.5** (`python3 -c "import ssl; print(ssl.OPENSSL_VERSION)"`), `/dev/net/tun`, `ip`.
-
-```sh
-python3 -m venv /opt/oneq-src/venv && /opt/oneq-src/venv/bin/pip install -r server/requirements.txt
-/opt/oneq-src/venv/bin/python -c "from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey"
-```
-
-## Chei și schimbul cheilor publice
-
-```sh
-server/oneqtunel.py genkey --key A.key          # scrie A.key (0600) și A.key.pub (1216 B, base64); afișează node_id
-```
-
-Schimbi **fișierele `.pub`** între cele două noduri printr-un canal de încredere. Serverul de întâlnire nu e de încredere pentru identitate, pentru că handshake-ul autentifică nodurile după cheile statice. `node_id = SHA-256(cheie publică)[:16]`. Nodul cu cheia publică mai mică e inițiatorul.
-
-## Token și server
-
-```sh
-python3 -c "import secrets;print(secrets.token_urlsafe(32))" > net.token && chmod 600 net.token   # același pe ambele noduri
-python3 rendezvous_server.py hash-token < net.token >> /etc/oneq-p2p/tokens.sha256                   # serverul ține doar hash-ul
-```
-
-Server cu TLS direct (certificat propriu sau Let's Encrypt):
-
-```sh
-server/rendezvous_server.py run --listen 0.0.0.0:8443 --cert fullchain.pem --key privkey.pem --tokens-file tokens.sha256
-```
-
-În producție e recomandat în spatele nginx/Caddy (`deploy/`), cu serverul pe `127.0.0.1:8080 --insecure-http --trust-proxy`.
-
-## Pornirea unui nod
-
-```sh
-# token din fișier (0600) sau din mediu (TUNSEC_TOKEN). Niciodată din linia de comandă.
-server/oneqtunel.py run --key A.key --peer B.key.pub --ifname pq0 --addr 10.99.0.1/24 \
-   --listen 0.0.0.0:51820 --advertise 203.0.113.5:51820 \
-   --rendezvous https://rv.example.org --token-file net.token [--cafile ca.pem] [--stun host:3478]
-```
-
-Necesită `CAP_NET_ADMIN` (sau un TUN persistent: `ip tuntap add dev pq0 mode tun user oneq-p2p`, apoi `--no-config`, caz în care nodul nu mai are nevoie de privilegii).
-Fără rendezvous (test sau IP-uri fixe): `--peer-endpoint IP:PORT`. Relay: `--force-relay`, `--no-relay`, `--relay-after SEC`.
-
-## Legarea la o interfață (`--via`)
-
-`--via IFACE` leagă socketul UDP la adresa interfeței IFACE (de exemplu a unui alt tunel existent). Adresa ei e anunțată ca un candidat în plus. Interfața e **ținută de procesul care a creat-o și nu poate fi partajată**: tunelul își creează **propria** interfață TUN (`--ifname pq0`), iar traficul circulă încapsulat prin cealaltă interfață. MTU-ul implicit în acest caz este **1220** (1380 altfel). Se poate suprascrie cu `--mtu`.
-
-## Verificarea TLS post-cuantic
-
-Cu un `openssl` ≥ 3.5:
-
-```sh
-openssl s_client -connect rv.example.org:443 -tls1_3 -groups X25519MLKEM768 -brief </dev/null   # trebuie: "Negotiated TLS1.3 group: X25519MLKEM768"
-openssl s_client -connect rv.example.org:443 -tls1_3 -groups X25519          -brief </dev/null   # trebuie să eșueze (handshake_failure)
-```
-
-**Mecanismul:** Python 3.13 nu are `SSLContext.set_groups`, așa că `pqtls.py` setează `OPENSSL_CONF=pq_openssl.cnf` (TLS 1.3, `Groups = X25519MLKEM768`) *înainte* de `import ssl`. Fișierul se încarcă doar în procesele noastre, nu și în restul sistemului. Clientul (`Rendezvous`, `RelayClient`) refuză orice server care nu oferă acest grup. Pe proxy, restricția se impune cu `ssl_ecdh_curve X25519MLKEM768` (nginx) sau `curves x25519mlkem768` (Caddy).
-
-## Producție
-
-`deploy/`: `oneq-p2p@.service` (utilizator `oneq-p2p`, `CAP_NET_ADMIN` doar aici, cheia și tokenul prin `LoadCredential`), `oneq-p2p-rendezvous.service` (fără capabilități), `nginx-rendezvous.conf`, `Caddyfile`, `node.env.example`.
-
-```sh
-useradd --system --no-create-home --shell /usr/sbin/nologin oneq-p2p;  useradd --system ... oneq-p2p-rv
-install -m600 A.key /etc/oneq-p2p/NAME.key;  install -m600 net.token /etc/oneq-p2p/NAME.token
-cp deploy/node.env.example /etc/oneq-p2p/NAME.env && chmod 600 /etc/oneq-p2p/NAME.env   # editezi ONEQ_P2P_ARGS
-systemctl enable --now oneq-p2p@NAME
-```
-
-## Teste
-
-```sh
-python3 test_oneqtunel.py        # unitare + TLS (openssl s_client) + API + relay + fragmentare, fără root
-python3 test_nginx_proxy.py      # nginx real (OpenSSL ≥ 3.5) în fața serverului
-sudo python3 test_e2e.py         # 2 TUN reale în namespace-uri: direct, relay forțat, fallback + revenire; fără text în clar pe fir
-```
-
-## Depanare
-
-| Simptom | Cauză probabilă |
-|---|---|
-| `handshake failure` către rendezvous | serverul/proxy-ul nu oferă X25519MLKEM768 (OpenSSL < 3.5) |
-| `pqtls must be imported before ssl` | un modul importă `ssl` înainte de `pqtls` |
-| `cannot import mlkem` | `cryptography` prea vechi (cere ≥ 50.0.2 testat) |
-| fără sesiune, fără relay | token greșit (401), ceasuri decalate > 180 s (INIT respins), UDP blocat și `--no-relay` |
-| sesiune doar prin relay | NAT simetric sau firewall; verifică `--advertise` și porturile UDP |
-| `private key must not be accessible…` | `chmod 600` pe cheie/token |
-| TUN: `Operation not permitted` | lipsește `CAP_NET_ADMIN` (sau TUN persistent cu `--no-config`) |
-| MTU/pierderi cu `--via` (încapsulare în alt tunel) | folosește `--mtu 1220` sau mai mic |
+A existat un al doilea mod, tunel L3 punct-la-punct între două noduri cu chei schimbate manual (`oneqtunel.py` + `rendezvous_server.py`), fără nicio altă
+implementare (Rust/Go) a acestuia. A fost eliminat o dată cu restul codului Python al proiectului; nu are înlocuitor.
 
 ## Limite cunoscute
 
 - **Dovada de posesie a cheii nodului** (vezi secțiunea de mai jos, [POP.md](POP.md)): rezolvă ocuparea unui `node_id` de către un deținător de token/cont care
   nu are cheia privată. Nu apără de un relay compromis (care poate șterge un nod și aloca adresa lui altei chei) și nici de un deținător al contului care are și cheia. Fără
   `--require-pop`, un nod care nu dă dovadă este acceptat și poate fi ocupat.
-- Un singur peer per nod (modul punct-la-punct); pentru mai mulți peeri se folosește modul oneq.
 - Predicția de porturi ghicește (vezi „Noduri în spatele NAT”); un NAT cu porturi aleatoare, un CGNAT cu adrese publice și un NAT simetric fără pas constant rămân pe relay.
 
 ## Update check
 
-The relay, the Python node and the clients look once a day on the GitHub Releases of `ad-go/oneq` whether a newer version exists
+The relay, the node and the clients look once a day on the GitHub Releases of `ad-go/oneq` whether a newer version exists
 (`GET https://api.github.com/repos/ad-go/oneq/releases/latest`, HTTPS only, no identifiers, no telemetry; drafts and pre-releases are ignored).
 When one exists, the relay admin page shows a one-line banner and the node writes one log line. The package can be downloaded from the admin
 page (`oneqnode update-download` on a node) and is verified against the `SHA256SUMS` of the same release; a file that does not match is deleted.

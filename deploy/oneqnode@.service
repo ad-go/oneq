@@ -1,3 +1,6 @@
+# STALE (2026-12-31): ExecStart below launches the Python node (server/oneqnode.py), which has been removed from the
+# repository; server-go/node is now the only node implementation (besides the Rust client). Update ExecStart to the Go
+# node binary before using this unit.
 [Unit]
 Description=oneqnode %i (layer-2 post-quantum mesh node)
 After=network-online.target

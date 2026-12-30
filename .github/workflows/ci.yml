@@ -5,36 +5,6 @@ on:
   pull_request:
 
 jobs:
-  python:
-    name: Python tests (no root)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      # python-build-standalone: its OpenSSL must be >= 3.5 for the post-quantum TLS group that pqtls.py requires (checked below)
-      - run: uv python install 3.13
-      - run: uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r server/requirements.txt segno
-      - name: OpenSSL of the interpreter
-        run: .venv/bin/python -c "import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION_INFO >= (3, 5)"
-      - name: tests
-        run: |
-          set -e
-          for t in test_mesh_core test_oneqtunel test_oneqconf test_oneqtotp test_oneqnat test_oneqportmap test_oneqpop test_oneqinit test_oneqadmin test_oneqrelay test_oneqnode test_relay_delegation test_relay_delegation_node test_routes test_onequpdate; do
-            echo "== $t"; .venv/bin/python $t.py
-          done
-
-  python-root:
-    name: Python tests with root and network namespaces
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv python install 3.13
-      - run: uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r server/requirements.txt segno
-      - run: sudo apt-get update && sudo apt-get install -y nftables iproute2
-      - run: sudo .venv/bin/python test_e2e_mesh.py
-      - run: sudo .venv/bin/python test_nat_sim.py
-
   rust:
     name: Rust core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -141,12 +111,11 @@ jobs:
 # Notes
 # * rust-audit and fuzz: not run yet (cargo-audit ran locally; cargo-fuzz needs nightly and a Linux runner). The same code is exercised on every platform by
 #   `cargo test -p oneq-core --lib fuzzing` (deterministic random and mutated input).
-# * The Python scripts are plain unittest modules (`python test_x.py`). test_e2e_mesh.py and test_nat_sim.py skip themselves without root.
-# * Left out on purpose: test_nginx_proxy.py (needs nginx and certificates), client/browser/test/chrome_e2e.py (needs a browser),
-#   the Flutter app and the Android build, and every release/signing step. Release builds and signing keys belong in a separate
-#   workflow on `v*` tags that reads the signing key from GitHub Secrets; it is not written yet.
-# * go: server-go/'s own cross-language tests (vs the real Python meshproto.py/oneqpop.py/oneqtunel.py) use WSL + a trixie
-#   chroot that only exists on the author's machine; they skip themselves (not fail) when that isn't present, same pattern
-#   as the Python root tests above. Nothing here creates a TUN device or needs root/CAP_NET_ADMIN (all exercised manually,
-#   see server-go/README.md and server-go/node/README.md's "Real TUN, real ping" sections) — go test is safe on a normal
-#   runner. "build the node for every target platform" is a compile-only smoke check (no binaries kept).
+# * Left out on purpose: client/browser/test/chrome_e2e.py (needs a browser), the Flutter app and the Android build, and every
+#   release/signing step. Release builds and signing keys belong in a separate workflow on `v*` tags that reads the signing key
+#   from GitHub Secrets; it is not written yet.
+# * go: server-go's own test suite covers the relay and node; some of its interop tests use WSL + a trixie chroot that only
+#   exists on the author's machine and skip themselves (not fail) when that isn't present. Nothing here creates a TUN device
+#   or needs root/CAP_NET_ADMIN (all exercised manually, see server-go/README.md and server-go/node/README.md's "Real TUN, real
+#   ping" sections) — go test is safe on a normal runner. "build the node for every target platform" is a compile-only smoke
+#   check (no binaries kept).

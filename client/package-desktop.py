@@ -1,13 +1,11 @@
-"""Assembles the desktop packages of the oneq client: for every platform one package with the node only and one with the node and the relay (the server).
-Run after: cargo build --release, flutter build windows, macos/cross-build.sh and relay/build-bundle.py for the three platforms. Output: client/dist-packages/
+"""Assembles the desktop packages of the oneq client (node only; the "server" edition that bundled a Python relay was removed along with that
+Python source). Run after: cargo build --release, flutter build windows, macos/cross-build.sh for the three platforms. Output: client/dist-packages/
   oneq-node-windows-x64.msi      installer: app + oneqclient.exe (node) + wintun.dll           (built by windows/build-msi.py, needs WiX)
-  oneq-server-windows-x64.msi    installer: the same + the relay (Python 3.13 / OpenSSL 3.5, relay code)
   oneq-node-macos-arm64.tar.gz   install.sh, uninstall.sh, oneqclient-arm64 (with `menubar`): node only
-  oneq-server-macos-arm64.tar.gz the same + oneqrelay-bundle-macos-arm64.tar.gz (install.sh then also installs the relay)
-  oneq-node-macos-x64.tar.gz / oneq-server-macos-x64.tar.gz   the same for Intel
+  oneq-node-macos-x64.tar.gz     the same for Intel
   oneq-browser-extension-windows.zip  install.ps1 / uninstall.ps1 + the Chrome/Brave/Edge/Firefox extension
   oneq-browser-extension-unix.tar.gz  install.sh / uninstall.sh + the extension
-Debian: packaging/build-debs.sh builds oneqnode (node only), oneqrelay (relay only) and oneq-server (node + relay).
+Debian: no package is currently built here (the Python-based oneqnode/oneqrelay/oneq-server .deb's and packaging/build-debs.sh were removed with the Python source).
 """
 import os
 import shutil
@@ -65,22 +63,19 @@ with tarfile.open(tx, "w:gz") as t:
 print(tx, os.path.getsize(tx) // 1024, "KB")
 
 for arch, tag in (("arm64", "arm64"), ("x86_64", "x64")):
-    for edition in ("node", "server"):
-        out = os.path.join(OUT, f"oneq-{edition}-macos-{tag}.tar.gz")
-        files = {
-            "install.sh": (os.path.join(HERE, "macos", "install.sh"), 0o755),
-            "uninstall.sh": (os.path.join(HERE, "macos", "uninstall.sh"), 0o755),
-            f"oneqclient-{arch}": (os.path.join(HERE, "macos", "dist", f"oneqclient-{arch}"), 0o755),
-        }
-        if edition == "server":      # install.sh installs the relay when its bundle is next to it
-            files[f"oneqrelay-bundle-macos-{tag}.tar.gz"] = (os.path.join(HERE, "relay", "dist", f"macos-{tag}", f"oneqrelay-bundle-macos-{tag}.tar.gz"), 0o644)
-        with tarfile.open(out, "w:gz") as t:
-            for name, (src, mode) in files.items():
-                ti = t.gettarinfo(src, arcname=f"oneq-macos/{name}")
-                ti.mode, ti.uid, ti.gid, ti.uname, ti.gname = mode, 0, 0, "root", "root"
-                with open(src, "rb") as f:
-                    t.addfile(ti, f)
-        print(out, os.path.getsize(out) // 1048576, "MB")
+    out = os.path.join(OUT, f"oneq-node-macos-{tag}.tar.gz")
+    files = {
+        "install.sh": (os.path.join(HERE, "macos", "install.sh"), 0o755),
+        "uninstall.sh": (os.path.join(HERE, "macos", "uninstall.sh"), 0o755),
+        f"oneqclient-{arch}": (os.path.join(HERE, "macos", "dist", f"oneqclient-{arch}"), 0o755),
+    }
+    with tarfile.open(out, "w:gz") as t:
+        for name, (src, mode) in files.items():
+            ti = t.gettarinfo(src, arcname=f"oneq-macos/{name}")
+            ti.mode, ti.uid, ti.gid, ti.uname, ti.gname = mode, 0, 0, "root", "root"
+            with open(src, "rb") as f:
+                t.addfile(ti, f)
+    print(out, os.path.getsize(out) // 1048576, "MB")
     old = os.path.join(OUT, f"oneq-macos-{tag}.tar.gz")
     if os.path.exists(old):
         os.remove(old)

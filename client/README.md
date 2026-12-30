@@ -1,6 +1,6 @@
 # oneq clients
 
-`core/` is the client engine in Rust (wire-compatible with the Python `oneqnode`, protocol `tunmesh-pq/v2`);
+`core/` is the client engine in Rust (wire-compatible with `oneqnode`, protocol `tunmesh-pq/v2`);
 `app/` is the Flutter UI for Windows, Android and macOS; `core/src/bin/oneqclient.rs` is a command-line client.
 
 The clients are **layer-3** devices (Wintun / utun / Android VpnService are IP-only). `core/src/l3.rs` wraps their IP packets
@@ -12,8 +12,8 @@ Only the oneq subnet is routed through the client, plus the networks of the rout
 | Platform | What runs | Notes |
 |---|---|---|
 | Windows (x64) | `oneqclient` as the service `oneq`; the Flutter app configures and watches it (tray icon) | Wintun driver DLL next to the executable |
-| macOS (Apple Silicon, Intel) | `oneqclient` as the launchd daemon `ro.1q.oneq`; menu-bar icon (`oneqclient menubar`); settings page (`oneqclient ui`) | the TUN node needs root; per-user install without root gives the proxy, the browser extension and the relay |
-| Android (arm64, armv7, x86_64) | foreground `VpnService` with a notification (peer count, Disconnect) | the node only; no relay (the relay is Python); routed networks with the "Use routed networks" switch |
+| macOS (Apple Silicon, Intel) | `oneqclient` as the launchd daemon `ro.1q.oneq`; menu-bar icon (`oneqclient menubar`); settings page (`oneqclient ui`) | the TUN node needs root; per-user install without root gives the proxy and the browser extension |
+| Android (arm64, armv7, x86_64) | foreground `VpnService` with a notification (peer count, Disconnect) | the node only; Android never had a relay; routed networks with the "Use routed networks" switch |
 | Linux | `oneqclient` command line | root or `CAP_NET_ADMIN` for the TUN device |
 
 ## One model on every platform
@@ -48,7 +48,7 @@ The proxy serves browsers only. See `browser/README.md`.
 
 `--relay-offer` (`relay_offer` in the service configuration) lets the node offer to forward datagrams for the other members; once an administrator delegates it (admin page or
 `oneqrelay admin relay-grant`) members that cannot reach each other directly send through it over UDP. `--no-delegates` ignores the delegated nodes of the community.
-Implemented in `core/src/engine.rs` (`M_RLY` packets, wire-compatible with `oneqnode.py`).
+Implemented in `core/src/engine.rs` (`M_RLY` packets, wire-compatible with `oneqnode`).
 
 `--accept-routes` (`accept_routes` in the service configuration; off by default) uses the private networks an administrator routed through a gateway member
 (`oneqrelay admin route-add`, see ARCHITECTURE.md): the client sends the packets for such a network to the gateway's MAC address (`core/src/l3.rs`) and installs the route on the TUN interface
@@ -63,7 +63,7 @@ networks (`route_nets` in the status) and the service adds them to the VPN inter
 
 Every client measures its NAT with the relay's STUN service (UDP, three ports next to the relay's HTTPS port), publishes the type and its
 public UDP address, answers STUN Binding requests on its data socket (the relay's reachability test), and punches in rounds aligned to the
-relay's clock - the same rules as `oneqnode.py` (`core/src/nat.rs`, `engine.rs`; constants and the round pattern are identical, see the
+relay's clock - the same rules as `oneqnode` (`core/src/nat.rs`, `engine.rs`; constants and the round pattern are identical, see the
 README at the top of the repository). The status shows it (`NAT: port-restricted · 203.0.113.5:40000` in the app, `nat_type` in `status.json`).
 A relay without the STUN service is used without NAT measurement.
 
@@ -71,7 +71,7 @@ Beyond that the client asks the home router to forward its UDP port (PCP, NAT-PM
 from a port never contacted; `--no-port-mapping`), recognises a second NAT (address in 100.64.0.0/10, or a router WAN address that differs from the one the relay sees) and then goes to
 the relay at once, probes the ports a symmetric NAT with sequential allocation will use next (`delta`), and uses a dual-stack socket with IPv6 candidates (`--no-ipv6`).
 Unit tests: `nat.rs` (prediction, second NAT, rules), `portmap.rs` (PCP / NAT-PMP / UPnP against simulated gateways on loopback, including hostile answers), `engine.rs` (punch decisions),
-`client.rs` (dual-stack socket, effective NAT); `test_nat_sim.py` runs the Rust client against the Python node behind simulated NATs.
+`client.rs` (dual-stack socket, effective NAT). The suite that ran the Rust client against the node behind simulated NATs was part of the Python node's test suite and was removed with it.
 On Android the default gateway may not be readable: PCP and NAT-PMP are then skipped and UPnP is tried.
 
 ## Update check
@@ -90,32 +90,30 @@ item in the macOS menu bar, and the Flutter app. Nothing is installed or run aut
   JNI: `NativeCore.updateCheck(force)` / `NativeCore.updateDownload(dir)`.
 * Tests use `ONEQ_UPDATE_URL=http://127.0.0.1:PORT/...` (the only way plain http is accepted).
 
-## Packages: node only, or node and relay (server)
+## Packages: node only
 
-Every platform has two packages, so a machine that only joins an oneq network does not carry the relay:
+Each platform used to have two packages (node only, and node + a bundled Python relay for a "server" edition). The relay bundling (and the Debian packages, which were all built from the
+Python relay/node source) were removed along with that Python implementation; every platform now has only the node package:
 
-| Platform | node only | node + relay (server) |
-|---|---|---|
-| Windows (x64) | `oneq-node-windows-x64.msi` | `oneq-server-windows-x64.msi` |
-| macOS (Apple Silicon / Intel) | `oneq-node-macos-arm64.tar.gz`, `oneq-node-macos-x64.tar.gz` | `oneq-server-macos-arm64.tar.gz`, `oneq-server-macos-x64.tar.gz` |
-| Debian 13 (amd64) | `oneqnode_VERSION_amd64.deb` | `oneq-server_VERSION_all.deb` (installs `oneqnode` and `oneqrelay`; `oneqrelay` alone also exists) |
+| Platform | package |
+|---|---|
+| Windows (x64) | `oneq-node-windows-x64.msi` |
+| macOS (Apple Silicon / Intel) | `oneq-node-macos-arm64.tar.gz`, `oneq-node-macos-x64.tar.gz` |
+| Debian 13 (amd64) | not currently built (the Python-based `.deb`s were removed; no Go-based package exists yet) |
 
 **Windows installer** (MSI, WiX 5, `windows/oneq.wxs`, `windows/build-msi.py`): per machine, to `%ProgramFiles%\oneq` (`INSTALLFOLDER=...` changes it, `msiexec /i FILE /qn` is silent),
-adds `oneqclient` to the system PATH (a separate feature) and a Start menu entry for the app. The two editions share a product code family: installing the server MSI over the node
-one (or the other way round) switches edition; a newer version replaces an older one, an older never replaces a newer. Uninstalling removes the files, the PATH entry and the
-shortcut, and takes the `oneq` and `oneqrelay` services out of the service manager first; **settings, keys and the relay's data (ProgramData, the user profile) are kept**.
-`build-msi.py` needs a `relay` folder in the app directory (it may be empty for the node edition).
-**macOS:** `install.sh` installs the relay too when `oneqrelay-bundle-...tar.gz` is next to it (the only difference between the two archives). **Debian:** `packaging/build-debs.sh`
-builds the three packages; `oneq-server` has no files of its own and depends on both at the same version. The installers are not code-signed.
+adds `oneqclient` to the system PATH (a separate feature) and a Start menu entry for the app. Uninstalling removes the files, the PATH entry and the shortcut, and takes the `oneq`
+service out of the service manager first; **settings and keys (ProgramData, the user profile) are kept**. The installer is not code-signed.
 
 ### macOS install
 
 * With administrator rights: `./install.sh` installs `oneqclient` root-owned in `/usr/local/libexec/oneq` (it runs as root in the launchd service), signs it ad-hoc, creates
-  `~/Applications/oneq.app` (+ an alias on the desktop) and starts the menu-bar icon at login. Then `sudo oneqclient service install` (LaunchDaemon `ro.1q.oneq`) and, for a relay,
-  `sudo oneqclient relay init` / `relay install` (LaunchDaemon `ro.1q.oneqrelay`). The TUN interface name must be `utunN`: any other name means "the next free utun". `uninstall.sh [--purge]` removes everything.
-* Without administrator rights: `./install.sh --user` installs for the current user only: `oneqclient` in `~/Library/Application Support/oneq/bin` (link in `~/.local/bin`), the relay bundle
-  next to it, no root-owned file, no `sudo`. With it: `oneqclient proxy ...` (the browser, see browser/README.md) and the relay as a **LaunchAgent** of the user:
-  `oneqclient relay init --user ...`, `relay install --user` (data in `~/.config/oneq/relay`; it runs while the user is logged in; launchd restarts it). The TUN node needs root: utun cannot be created otherwise.
+  `~/Applications/oneq.app` (+ an alias on the desktop) and starts the menu-bar icon at login. Then `sudo oneqclient service install` (LaunchDaemon `ro.1q.oneq`). The TUN interface
+  name must be `utunN`: any other name means "the next free utun". `uninstall.sh [--purge]` removes everything.
+* Without administrator rights: `./install.sh --user` installs for the current user only: `oneqclient` in `~/Library/Application Support/oneq/bin` (link in `~/.local/bin`), no
+  root-owned file, no `sudo`. With it: `oneqclient proxy ...` (the browser, see browser/README.md). The TUN node needs root: utun cannot be created otherwise.
+* `oneqclient relay init`/`relay install` still exist in the binary (they manage a locally bundled relay as a LaunchDaemon/LaunchAgent), but `install.sh` no longer has a relay bundle
+  to install next to `oneqclient`: that bundling (`client/relay/build-bundle.py`, the Python relay) was removed along with the Python relay source. Not currently usable.
 * The menu-bar icon (`oneqclient menubar`, Rust, `core/src/menubar.rs`) reaches AppKit through the Objective-C runtime with dlopen, so no Swift, Command Line Tools or SDK are needed.
 * `macos/cross-build.sh` (on Windows/Linux, with `pip install ziglang`, `cargo install cargo-zigbuild`) builds `oneqclient` for Apple Silicon and Intel without a Mac -> `macos/dist/oneqclient-arm64`,
   `oneqclient-x86_64`. It rewrites `core/Cargo.toml` while it runs: do not run `cargo` or commit at the same time.
@@ -164,18 +162,9 @@ if Gatekeeper blocks the first start, open the app with right click > Open. Remo
 
 ### Debian 13 (amd64)
 
-```sh
-sudo apt install ./oneqnode_0.0.1_amd64.deb         # node only; ./oneq-server_0.0.1_all.deb + ./oneqnode_... + ./oneqrelay_... adds the relay
-
-sudo install -m 600 /dev/null /root/alice.pw && sudoedit /root/alice.pw    # the password, alone in the file
-sudo oneqnode-init home --relay https://x.1q.ro:8443 --relay https://y.1q.ro:8443     --community oneq --user alice --password-file /root/alice.pw --cafile /root/ca.crt --label my-debian
-systemctl status oneqnode@home                      # interface oneq-home, address from the community
-ip addr show oneq-home && ping -c2 10.10.10.65
-```
-
-`oneqnode-init` writes the section `[home]` in `/etc/oneq/node.conf`, generates the key and stores the password for the service (`/etc/oneq/node-home.key`, `node-home.password`, mode 0600).
-Behind a NAT or a firewall add `--advertise PUBLIC_IP:51820` and forward that UDP port. `oneqnode-init home --remove` removes the node. To use the routed networks on a Debian machine
-run the Rust client (`oneqclient up ... --accept-routes`, root) instead: the Python node does not install routes.
+The `oneqnode`/`oneqrelay`/`oneq-server` Debian packages were built from the Python relay/node source and removed along with it (`packaging/build-debs.sh`, deleted); there is no
+Go-based `.deb` yet, so there is currently no package install path on Debian. Build and run `server-go/node` from source instead (see `server-go/node/README.md`). The routed-networks
+gateway role still needs a node that forwards packets (`deploy/oneq-gateway`, implementation-agnostic) — the Rust client itself does not forward packets.
 
 ### Android (arm64)
 
@@ -189,24 +178,11 @@ the gateway's networks, save, then press Connect and accept the system VPN reque
 Android Keystore, so the VPN can come up without opening the app (also used by "Always-on VPN"). Reinstalling the APK with `adb install -r` can reset the app's settings: import the file again.
 The APK in the repository build is signed with the debug key; replace it before distributing.
 
-## Node and relay in the desktop packages
+## (removed) Node and relay in the desktop packages
 
-The server packages contain the node (`oneqclient`, the app) **and the relay** (`oneqrelay`: registry, accounts, relay, STUN, admin page).
-The relay is the Python program of the repository; it needs a Python linked with OpenSSL >= 3.5 (post-quantum TLS), so the packages bring their own:
-python-build-standalone 3.13 (checksum-verified against the release's `SHA256SUMS`), the dependencies as wheels for the platform, and the relay files.
-`relay/build-bundle.py --platform windows-x64|macos-arm64|macos-x64` builds the bundle, `package-desktop.py` assembles `dist-packages/` (the two Windows installers through `windows/build-msi.py`).
-
-    oneqclient relay init --name host.example.org [--ip PUBLIC.IP] [--port 8443]   # once (administrator): private CA + certificate, federation secret,
-                                                                                  # admin password + authenticator (TOTP), relay.conf in <service dir>/relay
-    oneqclient relay install                      # service oneqrelay (Windows) / launchd ro.1q.oneqrelay (macOS); on Windows it also opens TCP 8443 + UDP 8443-8445
-    oneqclient relay admin community-add team 10.50.0.0/24      # communities and users (or the admin page /admin/, password + authenticator code)
-    oneqclient relay admin user-add team alice --password-file F
-    oneqclient relay selftest                     # TLS PQ handshake, STUN on the three UDP ports, admin login
-    oneqclient relay start|stop|restart|status|uninstall|run
-
-Clients import `<service dir>/relay/ca.crt` (Windows `C:\ProgramData\oneq\relay\ca.crt`, macOS `/Library/Application Support/oneq/relay/ca.crt`); the router must forward
-TCP 8443 and UDP 8443-8445 to the machine. The admin page asks for the password and a code from any authenticator app; `admin-enrolment.txt` and `admin-qr.svg`
-(in the data directory) hold what to enrol and are to be deleted afterwards. On Android there is no relay.
+The Windows and macOS packages used to have a "server" edition that bundled a relay (a standalone Python 3.13/OpenSSL 3.5 runtime plus the relay source, built by
+`client/relay/build-bundle.py`) alongside the node, managed through `oneqclient relay init`/`install`/`admin`/`selftest`. That bundling was removed along with the Python relay
+source it packaged; `client/windows/build-msi.py` now only builds the node edition. `oneqclient relay ...` still exists in the Rust binary but has no bundle to manage.
 
 ## Build
 
