@@ -17,4 +17,11 @@ package main
 // (the existing node delete). The edit view surfaces the self-reported hints next to the
 // operator's own exit-node/routed-network controls. server-go/node gained the client side
 // (announce.go) on by default, plus -device-name/-serial/-exit-capable/-routable-net flags.
-const Version = "0.5.0"
+// 0.6.0 (2026-12-30): the admin page gained a Users section (add/edit role-maxnodes-password-
+// disabled/delete, backed by the already-existing handleAdminUserAdd/Edit/Del) and owner pickers
+// on node edit and pending-approve are now dropdowns of the community's real accounts instead of
+// free text; handleAdminEditNode and handleAdminUserDel gained validation that was missing before
+// (owner must exist and have quota left to change to; an account that still owns nodes can't be
+// deleted). The pending-approve row also gained an editable, pre-sanitized name field — the raw
+// self-reported device name often has spaces nameRe rejects, which silently blocked approval.
+const Version = "0.6.0"

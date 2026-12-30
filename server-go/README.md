@@ -62,11 +62,16 @@ continuing to register correctly under these new checks (see `node/README.md`).
 
 ## What's not implemented
 
-- The admin page's own HTML has no forms yet for the community/user CRUD or relay-delegation APIs
-  above — they're reachable (and were verified) over HTTP, just not clickable in `adminHTML`
-  (`admin.go`). Node edit (name/owner/IP/MAC, `AdminUpdateNode`), exit-node toggling and routed-
-  network management (CIDR via a node) *are* in the page now (2026-12-30), each node row has
-  "edit"/"download"/"delete", and edit opens a dedicated view, not the earlier `prompt()`.
+- The admin page's own HTML has no forms yet for community CRUD or relay-delegation APIs above —
+  they're reachable (and were verified) over HTTP, just not clickable in `adminHTML` (`admin.go`).
+  Node edit (name/owner/IP/MAC, `AdminUpdateNode`), exit-node toggling, routed-network management
+  (CIDR via a node) and user accounts (add/edit role-maxnodes-password-disabled/delete, 2026-12-30,
+  `renderUsers`) *are* in the page now: each node row has "edit"/"download"/"delete", edit opens a
+  dedicated view (not `prompt()`), and owner fields on node edit and pending-approve are dropdowns
+  of the community's real accounts rather than free text. Fixed alongside the dropdowns:
+  `handleAdminEditNode` never checked the new owner actually exists or had quota left (only format-
+  validated it), and `handleAdminUserDel` let an account be deleted while it still owned nodes,
+  leaving them with a dangling owner string — both now rejected (400/403 and 409 respectively).
 - Pre-login enrollment (2026-12-30, see the table above): a node that has never logged in proves
   possession of its own key (`pop.go`'s `MakeChallenge`/`VerifyPoP`) and announces a device name/
   serial plus self-reported exit/routing capability (`handleAnnounce`), landing as a Pending row

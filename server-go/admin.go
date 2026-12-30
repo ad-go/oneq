@@ -2,12 +2,14 @@
 // server/oneqadmin.py's make_admin_token/check_admin_token ("a1." + payload + signature, same HMAC
 // scheme as the community tokens but its own namespace/payload shape — see admin_test.go for the
 // cross-language check). Scope (2026-11-09: now includes community/user CRUD, see
-// handleAdminCommAdd etc. below): login, overview, node delete, and community/account management —
-// not federation peer management from the page or update checking (the admin page's HTML form for
-// the CRUD below also isn't built — see server-go/README.md). Validation mirrors
-// oneqadmin.py's h_comm_add/h_comm_edit/h_comm_del/h_user_add/h_user_edit/h_user_del and
-// meshdb.py's create_community/update_community/delete_community/add_user/update_user/
-// set_password/set_disabled/delete_user.
+// handleAdminCommAdd etc. below; 2026-12-30: the page gained a Users section — add/edit/delete,
+// with owner pickers on node edit/approve now dropdowns instead of free text, see renderUsers):
+// login, overview, node delete, and community/account management — not community add/edit/delete
+// or federation peer management from the page itself (those stay API-only, no HTML form built —
+// see server-go/README.md). Validation mirrors oneqadmin.py's
+// h_comm_add/h_comm_edit/h_comm_del/h_user_add/h_user_edit/h_user_del and meshdb.py's
+// create_community/update_community/delete_community/add_user/update_user/set_password/
+// set_disabled/delete_user.
 package main
 
 import (
@@ -216,6 +218,26 @@ func handleAdminEditNode(store *Store) http.HandlerFunc {
 		if cur == nil {
 			http.Error(w, "unknown node", http.StatusNotFound)
 			return
+		}
+		if body.Owner != cur.Owner {
+			owner, err := store.GetUser(comm, body.Owner)
+			if err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+			if owner == nil {
+				http.Error(w, "unknown owner account — pick an existing user", http.StatusBadRequest)
+				return
+			}
+			owned, err := store.CountNodesByOwner(comm, body.Owner)
+			if err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+			if owned >= owner.MaxNodes {
+				http.Error(w, "node quota exceeded for that account", http.StatusForbidden)
+				return
+			}
 		}
 		takenIPs, takenMACs, err := store.UsedIPsAndMACs(comm)
 		if err != nil {
@@ -654,6 +676,13 @@ func handleAdminUserDel(store *Store) http.HandlerFunc {
 			http.Error(w, "unknown user", http.StatusNotFound)
 			return
 		}
+		if n, err := store.CountNodesByOwner(comm, user); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		} else if n > 0 {
+			http.Error(w, fmt.Sprintf("this account still owns %d node(s) — reassign them to another account first", n), http.StatusConflict)
+			return
+		}
 		if err := store.DeleteUser(comm, user); err != nil {
 			http.Error(w, "storage error", http.StatusInternalServerError)
 			return
@@ -790,7 +819,7 @@ const adminHTML = `<!doctype html>
   <h2>Edit node</h2>
   <div id="editId" style="font-size:.8rem;color:#777"></div>
   <label>name<input id="editName" type="text"></label>
-  <label>owner (account)<input id="editOwner" type="text"></label>
+  <label>owner (account)<select id="editOwner"></select></label>
   <label>IP<input id="editIP" type="text"></label>
   <label>MAC<input id="editMAC" type="text"></label>
   <label><input id="editExit" type="checkbox" style="width:auto;margin-top:0" onchange="toggleExit()"> exit node (default-route gateway)</label>
@@ -885,8 +914,146 @@ async function refresh() {
       t.appendChild(tr);
     }
     el.appendChild(t);
+    renderUsers(c, el);
     renderPending(c, el);
   }
+}
+// renderUsers lists the community's accounts (handleAdminComm's "users", already backed by
+// handleAdminUserAdd/Edit/Del — those existed server-side since before this page had any UI for
+// them) with inline edit (role/max-nodes/disabled/password) and an add-user form. Built with
+// createElement/textContent throughout, not innerHTML string interpolation like the nodes table
+// above: usernames are admin-chosen, but kept this way so this section stays safe by construction.
+function renderUsers(c, el) {
+  const h = document.createElement('h3');
+  h.textContent = 'Users (' + c.name + ')';
+  el.appendChild(h);
+  const t = document.createElement('table');
+  const head = document.createElement('tr');
+  for (const label of ['user', 'role', 'max nodes', 'nodes', 'disabled', '']) {
+    const th = document.createElement('th');
+    th.textContent = label;
+    head.appendChild(th);
+  }
+  t.appendChild(head);
+  for (const u of (c.users || [])) t.appendChild(userRow(c, u));
+  el.appendChild(t);
+  el.appendChild(addUserForm(c));
+}
+function userRow(c, u) {
+  const tr = document.createElement('tr');
+  const cells = [u.user, u.role, String(u.max_nodes), String(u.nodes), u.disabled ? 'yes' : ''];
+  for (const v of cells) {
+    const td = document.createElement('td');
+    td.textContent = v;
+    tr.appendChild(td);
+  }
+  const actions = document.createElement('td');
+  tr.appendChild(actions);
+  const edit = document.createElement('button');
+  edit.textContent = 'edit';
+  edit.onclick = () => startUserEdit(c.name, u, tr);
+  actions.appendChild(edit);
+  const del = document.createElement('button');
+  del.textContent = 'delete';
+  del.onclick = () => deleteUser(c.name, u.user, tr);
+  actions.appendChild(del);
+  return tr;
+}
+function startUserEdit(comm, u, tr) {
+  tr.innerHTML = '';
+  const tdUser = document.createElement('td');
+  tdUser.textContent = u.user;
+  const tdRole = document.createElement('td');
+  const roleSel = document.createElement('select');
+  roleSel.appendChild(new Option('user', 'user'));
+  roleSel.appendChild(new Option('admin', 'admin'));
+  roleSel.value = u.role;
+  tdRole.appendChild(roleSel);
+  const tdMax = document.createElement('td');
+  const maxInput = document.createElement('input');
+  maxInput.type = 'text';
+  maxInput.style.width = '4rem';
+  maxInput.value = String(u.max_nodes);
+  tdMax.appendChild(maxInput);
+  const tdNodes = document.createElement('td');
+  tdNodes.textContent = String(u.nodes);
+  const tdDis = document.createElement('td');
+  const disCheck = document.createElement('input');
+  disCheck.type = 'checkbox';
+  disCheck.style.width = 'auto';
+  disCheck.checked = u.disabled;
+  tdDis.appendChild(disCheck);
+  const actions = document.createElement('td');
+  const pwInput = document.createElement('input');
+  pwInput.type = 'password';
+  pwInput.placeholder = 'new password (optional)';
+  pwInput.style.width = '9rem';
+  const save = document.createElement('button');
+  save.textContent = 'save';
+  const cancel = document.createElement('button');
+  cancel.textContent = 'cancel';
+  cancel.onclick = () => refresh();
+  const err = document.createElement('div');
+  err.className = 'err';
+  save.onclick = () => saveUserEdit(comm, u.user, roleSel.value, maxInput.value, disCheck.checked, pwInput.value, err);
+  actions.append(pwInput, save, cancel, err);
+  tr.append(tdUser, tdRole, tdMax, tdNodes, tdDis, actions);
+}
+async function saveUserEdit(comm, user, role, maxNodesStr, disabled, password, errEl) {
+  errEl.textContent = '';
+  const body = {role, disabled};
+  const maxNodes = parseInt(maxNodesStr, 10);
+  if (!isNaN(maxNodes)) body.max_nodes = maxNodes;
+  if (password) body.password = password;
+  const r = await fetch('/admin/api/c/' + comm + '/users/' + encodeURIComponent(user),
+    {method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body)});
+  if (!r.ok) { errEl.textContent = await r.text(); return; }
+  await refresh();
+}
+async function deleteUser(comm, user, tr) {
+  const r = await fetch('/admin/api/c/' + comm + '/users/' + encodeURIComponent(user), {method: 'DELETE', headers: authHeaders()});
+  if (!r.ok) {
+    const err = document.createElement('div');
+    err.className = 'err';
+    err.textContent = await r.text();
+    tr.appendChild(document.createElement('td')).appendChild(err);
+    return;
+  }
+  await refresh();
+}
+function addUserForm(c) {
+  const div = document.createElement('div');
+  div.style.marginTop = '.6rem';
+  const user = document.createElement('input');
+  user.type = 'text';
+  user.placeholder = 'username';
+  const pw = document.createElement('input');
+  pw.type = 'password';
+  pw.placeholder = 'password (min 8 chars)';
+  const role = document.createElement('select');
+  role.appendChild(new Option('user', 'user'));
+  role.appendChild(new Option('admin', 'admin'));
+  const max = document.createElement('input');
+  max.type = 'text';
+  max.placeholder = 'max nodes (5)';
+  max.style.width = '6rem';
+  const add = document.createElement('button');
+  add.textContent = 'add user';
+  const err = document.createElement('div');
+  err.className = 'err';
+  add.onclick = async () => {
+    err.textContent = '';
+    const body = {user: user.value.trim(), password: pw.value, role: role.value};
+    const maxVal = parseInt(max.value, 10);
+    if (!isNaN(maxVal)) body.max_nodes = maxVal;
+    const r = await fetch('/admin/api/c/' + c.name + '/users',
+      {method: 'POST', headers: authHeaders(true), body: JSON.stringify(body)});
+    if (!r.ok) { err.textContent = await r.text(); return; }
+    user.value = ''; pw.value = ''; max.value = '';
+    await refresh();
+  };
+  div.append(user, pw, role, max, add, err);
+  return div;
 }
 // renderPending shows nodes.go's handleAnnounce rows: never logged in, proved only by key
 // possession, waiting for an operator to pick an account for them (handleAdminApprovePending) or
@@ -898,24 +1065,45 @@ function renderPending(c, el) {
   h.textContent = 'Pending enrollment (' + c.name + ')';
   el.appendChild(h);
   const t = document.createElement('table');
-  t.innerHTML = '<tr><th>node</th><th>device name</th><th>serial</th><th>exit?</th><th>routable nets</th><th>owner to assign</th><th></th></tr>';
+  t.innerHTML = '<tr><th>node</th><th>device name</th><th>serial</th><th>exit?</th><th>routable nets</th><th>owner / name to assign</th><th></th></tr>';
   for (const n of pending) {
+    // Built with createElement/textContent, not innerHTML: device_name/serial/routable_nets are
+    // self-reported by the node itself before any login (nodes.go's handleAnnounce, proved only by
+    // key possession) — an attacker who can reach the relay controls these strings, so they must
+    // never be concatenated into HTML.
     const tr = document.createElement('tr');
     tr.className = 'pending';
-    tr.innerHTML = '<td>' + n.id.slice(0, 8) + '</td><td>' + (n.device_name || '') + '</td><td>' +
-      (n.serial || '') + '</td><td>' + (n.exit_capable ? 'yes' : 'no') + '</td><td>' +
-      (n.routable_nets || []).join(', ') + '</td><td class="pending-fields"></td><td></td>';
-    const fields = tr.children[5];
-    const owner = document.createElement('input');
-    owner.type = 'text'; owner.placeholder = 'owner (account)';
+    const tdId = document.createElement('td');
+    tdId.textContent = n.id.slice(0, 8);
+    const tdDev = document.createElement('td');
+    tdDev.textContent = n.device_name || '';
+    const tdSerial = document.createElement('td');
+    tdSerial.textContent = n.serial || '';
+    const tdExit = document.createElement('td');
+    tdExit.textContent = n.exit_capable ? 'yes' : 'no';
+    const tdNets = document.createElement('td');
+    tdNets.textContent = (n.routable_nets || []).join(', ');
+    const fields = document.createElement('td');
+    fields.className = 'pending-fields';
+    const actions = document.createElement('td');
+    tr.append(tdId, tdDev, tdSerial, tdExit, tdNets, fields, actions);
+    const owner = document.createElement('select');
+    owner.appendChild(new Option('pick owner…', ''));
+    for (const u of (c.users || [])) owner.appendChild(new Option(u.user, u.user));
     fields.appendChild(owner);
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.placeholder = 'node name';
+    // the self-reported device name often has spaces/punctuation a node name may not (nameRe);
+    // suggest a sanitized version but let the operator fix it before it blocks approval
+    name.value = (n.device_name || '').replace(/[^A-Za-z0-9_.@-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+    fields.appendChild(name);
     const errSpan = document.createElement('div');
     errSpan.className = 'err';
     fields.appendChild(errSpan);
-    const actions = tr.lastElementChild;
     const approve = document.createElement('button');
     approve.textContent = 'approve';
-    approve.onclick = () => approvePending(c.name, n.id, owner.value, n.device_name || '', errSpan);
+    approve.onclick = () => approvePending(c.name, n.id, owner.value, name.value, errSpan);
     actions.appendChild(approve);
     const reject = document.createElement('button');
     reject.textContent = 'reject';
@@ -927,7 +1115,7 @@ function renderPending(c, el) {
 }
 async function approvePending(comm, id, owner, name, errEl) {
   errEl.textContent = '';
-  if (!owner) { errEl.textContent = 'enter an existing account name to own this node'; return; }
+  if (!owner) { errEl.textContent = 'pick an account to own this node'; return; }
   const r = await fetch('/admin/api/c/' + comm + '/nodes/' + id + '/approve',
     {method: 'POST', headers: authHeaders(true), body: JSON.stringify({owner, name})});
   if (!r.ok) { errEl.textContent = await r.text(); return; }
@@ -958,7 +1146,10 @@ function openEdit(comm, id) {
   document.getElementById('editErr').textContent = '';
   document.getElementById('editId').textContent = id;
   document.getElementById('editName').value = n.name || '';
-  document.getElementById('editOwner').value = n.owner || '';
+  const ownerSel = document.getElementById('editOwner');
+  ownerSel.innerHTML = '';
+  for (const u of (commCache[comm].users || [])) ownerSel.appendChild(new Option(u.user, u.user));
+  ownerSel.value = n.owner || '';
   document.getElementById('editIP').value = n.ip || '';
   document.getElementById('editMAC').value = n.mac || '';
   document.getElementById('editExit').checked = !!n.exit_node;

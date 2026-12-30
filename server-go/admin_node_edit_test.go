@@ -22,6 +22,11 @@ func newTestStoreForNodeEdit(t *testing.T) *Store {
 	if err := s.CreateCommunity("oneq", "10.10.0.0/24", 1400, 100); err != nil {
 		t.Fatal(err)
 	}
+	for _, u := range []string{"alice", "bob"} {
+		if err := s.CreateUser("oneq", u, "hash", "user", 10); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return s
 }
 
@@ -138,6 +143,47 @@ func TestAdminEditNodeRejectsMACCollision(t *testing.T) {
 	h(rec, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminEditNodeRejectsUnknownOwner(t *testing.T) {
+	s := newTestStoreForNodeEdit(t)
+	if err := s.UpsertNode("oneq", testNodeID, &NodeRecord{Pub: "pub", Name: "a", IP: "10.10.0.5", MAC: "02:aa:bb:cc:dd:ee", Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := handleAdminEditNode(s)
+	rec, req := putEditReq("oneq", testNodeID, `{"name":"a","owner":"nobody","ip":"10.10.0.5","mac":"02:aa:bb:cc:dd:ee"}`)
+	h(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+	r, err := s.GetNode("oneq", testNodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Owner != "alice" {
+		t.Fatalf("owner should be unchanged, got %q", r.Owner)
+	}
+}
+
+func TestAdminEditNodeEnforcesOwnerQuotaOnChange(t *testing.T) {
+	s := newTestStoreForNodeEdit(t)
+	if err := s.CreateUser("oneq", "quota1", "hash", "user", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertNode("oneq", testNodeID, &NodeRecord{Pub: "pub", Name: "a", IP: "10.10.0.5", MAC: "02:aa:bb:cc:dd:ee", Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertNode("oneq", testNodeID2, &NodeRecord{Pub: "pub2", Name: "b", IP: "10.10.0.6", MAC: "02:ff:ff:ff:ff:ff", Owner: "quota1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := handleAdminEditNode(s)
+	rec, req := putEditReq("oneq", testNodeID, `{"name":"a","owner":"quota1","ip":"10.10.0.5","mac":"02:aa:bb:cc:dd:ee"}`)
+	h(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403, body=%s", rec.Code, rec.Body.String())
 	}
 }
 
