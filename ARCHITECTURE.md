@@ -35,4 +35,4 @@ Aceeași rețea (sau rolul de exit node) poate fi dat **la până la 4 noduri**,
 - Topologie completă (n² sesiuni): gândit pentru zeci de noduri, nu mii.
 - Un gateway/exit-node fără `ip_forward`+NAT configurat pe gazdă rămâne "viu" în mesh dar nu duce traficul mai departe — nu există încă o verificare automată a asta.
 
-Detalii: `NAT.md` (hole punching, STUN, PCP/NAT-PMP/UPnP), `POP.md` (dovada de posesie a cheii nodului), `client/README.md` (opțiunile clientului), `CHANGELOG.md`.
+Detalii: `NAT.md` (hole punching, STUN, PCP/NAT-PMP/UPnP), `POP.md` (dovada de posesie a cheii nodului), `client/README.md` (opțiunile clientului).

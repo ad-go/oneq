@@ -22,8 +22,7 @@ Limits that are documented are not vulnerabilities by themselves: see "Model de 
 
 ## Supported versions
 
-Only the latest release receives fixes. A protocol change gets a new `LABEL` and is not backwards compatible; compatibility rules between
-components are in `CHANGELOG.md`.
+Only the latest release receives fixes. A protocol change gets a new `LABEL` and is not backwards compatible.
 
 ## For contributors
 
