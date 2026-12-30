@@ -15,6 +15,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -235,6 +236,114 @@ func handleAdminEditNode(store *Store) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"id": nid, "name": body.Name, "ip": body.IP, "mac": body.MAC, "owner": body.Owner})
+	}
+}
+
+// handleAdminApprovePending turns a Pending row (nodes.go's handleAnnounce — no owner, no address,
+// created from self-reported identity/capability alone, proved only by key possession) into a full
+// member: the operator picks an existing account to own it and optionally overrides the device's
+// own self-reported name, and this allocates IP/MAC the same deterministic way joinNode does for an
+// ordinary first registration (allocIP/deriveMAC, nodes.go) — joinNode itself doesn't apply here
+// since for it cur != nil (the pending row already exists) always means "update", never "allocate".
+// Rejecting is just the existing DELETE .../nodes/{nid} (handleAdminDeleteNode) — a pending row is a
+// row like any other, nothing pending-specific to undo.
+func handleAdminApprovePending(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm, nid := req.PathValue("comm"), req.PathValue("nid")
+		var body struct{ Owner, Name string }
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if !nameRe.MatchString(body.Owner) {
+			http.Error(w, "invalid owner", http.StatusBadRequest)
+			return
+		}
+		if body.Name != "" && !nameRe.MatchString(body.Name) {
+			http.Error(w, "invalid name", http.StatusBadRequest)
+			return
+		}
+		nidBytes, err := hex.DecodeString(nid)
+		if err != nil || len(nidBytes) != 16 {
+			http.Error(w, "bad node id", http.StatusBadRequest)
+			return
+		}
+		c, err := store.GetCommunity(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if c == nil {
+			http.Error(w, "unknown community", http.StatusNotFound)
+			return
+		}
+		cur, err := store.GetNode(comm, nid)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if cur == nil {
+			http.Error(w, "unknown node", http.StatusNotFound)
+			return
+		}
+		if !cur.Pending {
+			http.Error(w, "node already has an owner", http.StatusConflict)
+			return
+		}
+		u, err := store.GetUser(comm, body.Owner)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if u == nil {
+			http.Error(w, "unknown owner account", http.StatusBadRequest)
+			return
+		}
+		n, err := store.CountNodes(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if n >= c.MaxNodes {
+			http.Error(w, "community is full", http.StatusInsufficientStorage)
+			return
+		}
+		owned, err := store.CountNodesByOwner(comm, body.Owner)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if owned >= u.MaxNodes {
+			http.Error(w, "node quota exceeded for that account", http.StatusForbidden)
+			return
+		}
+		ips, macs, err := store.UsedIPsAndMACs(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		ip, err := allocIP(c.Subnet, nidBytes, ips)
+		if err != nil {
+			writeRegErr(w, err)
+			return
+		}
+		var mac string
+		for salt := byte(0); ; salt++ {
+			mac = deriveMAC(nidBytes, salt)
+			if !macs[mac] {
+				break
+			}
+		}
+		name := body.Name
+		if name == "" {
+			name = cur.DeviceName
+		}
+		if err := store.AdminUpdateNode(comm, nid, name, ip, mac, body.Owner); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"id": nid, "name": name, "ip": ip, "mac": mac, "owner": body.Owner})
 	}
 }
 
@@ -619,6 +728,8 @@ func handleAdminComm(store *Store, reg *registry) http.HandlerFunc {
 			nodesOut = append(nodesOut, map[string]any{
 				"id": id, "name": r.Name, "ip": r.IP, "mac": r.MAC, "owner": r.Owner,
 				"online": reg.get(comm+"/"+id) != nil, "offer": r.Offer, "exit_node": r.ExitNode,
+				"pending": r.Pending, "device_name": r.DeviceName, "serial": r.Serial,
+				"exit_capable": r.ExitCapable, "routable_nets": nonNilStrings(r.RoutableNets),
 			})
 		}
 		routes, err := store.ListRoutes(comm)
@@ -656,6 +767,10 @@ const adminHTML = `<!doctype html>
   .route-row { display: flex; gap: .4rem; align-items: center; margin-top: .3rem; }
   .route-row span { flex: 1; font-size: .85rem; }
   .err { color: #c0392b; margin-top: .5rem; }
+  .hint { font-size: .8rem; color: #555; background: #f7f7fb; border-radius: 4px; padding: .5rem; margin-top: .4rem; }
+  .hint button { font-size: .75rem; padding: .2rem .5rem; margin: .2rem .3rem 0 0; }
+  tr.pending td { background: #fff8e6; }
+  .pending-fields input { width: 7rem; margin-right: .3rem; }
 </style>
 </head>
 <body>
@@ -679,6 +794,7 @@ const adminHTML = `<!doctype html>
   <label>IP<input id="editIP" type="text"></label>
   <label>MAC<input id="editMAC" type="text"></label>
   <label><input id="editExit" type="checkbox" style="width:auto;margin-top:0" onchange="toggleExit()"> exit node (default-route gateway)</label>
+  <div id="editExitHint" class="hint" style="display:none"></div>
   <div style="margin-top:.8rem">
     <strong>routed networks via this node</strong>
     <div id="editRoutes"></div>
@@ -687,6 +803,7 @@ const adminHTML = `<!doctype html>
       <input id="newRoutePrio" type="text" placeholder="prio (100)" style="flex:1">
       <button onclick="addRoute()">add route</button>
     </div>
+    <div id="editRoutesHint" class="hint" style="display:none"></div>
   </div>
   <div style="margin-top:1rem">
     <button onclick="saveEdit()">Save</button>
@@ -747,7 +864,7 @@ async function refresh() {
     el.appendChild(h);
     const t = document.createElement('table');
     t.innerHTML = '<tr><th>node</th><th>ip</th><th>mac</th><th>name</th><th>owner</th><th>status</th><th></th></tr>';
-    for (const n of c.nodes || []) {
+    for (const n of (c.nodes || []).filter(n => !n.pending)) {
       const tr = document.createElement('tr');
       tr.innerHTML = '<td>' + n.id.slice(0, 8) + '</td><td>' + n.ip + '</td><td>' + n.mac + '</td><td>' +
         (n.name || '') + '</td><td>' + (n.owner || '') + (n.exit_node ? ' (exit)' : '') + '</td><td class="' +
@@ -768,7 +885,53 @@ async function refresh() {
       t.appendChild(tr);
     }
     el.appendChild(t);
+    renderPending(c, el);
   }
+}
+// renderPending shows nodes.go's handleAnnounce rows: never logged in, proved only by key
+// possession, waiting for an operator to pick an account for them (handleAdminApprovePending) or
+// reject them (plain node delete — a pending row isn't special to that endpoint).
+function renderPending(c, el) {
+  const pending = (c.nodes || []).filter(n => n.pending);
+  if (pending.length === 0) return;
+  const h = document.createElement('h3');
+  h.textContent = 'Pending enrollment (' + c.name + ')';
+  el.appendChild(h);
+  const t = document.createElement('table');
+  t.innerHTML = '<tr><th>node</th><th>device name</th><th>serial</th><th>exit?</th><th>routable nets</th><th>owner to assign</th><th></th></tr>';
+  for (const n of pending) {
+    const tr = document.createElement('tr');
+    tr.className = 'pending';
+    tr.innerHTML = '<td>' + n.id.slice(0, 8) + '</td><td>' + (n.device_name || '') + '</td><td>' +
+      (n.serial || '') + '</td><td>' + (n.exit_capable ? 'yes' : 'no') + '</td><td>' +
+      (n.routable_nets || []).join(', ') + '</td><td class="pending-fields"></td><td></td>';
+    const fields = tr.children[5];
+    const owner = document.createElement('input');
+    owner.type = 'text'; owner.placeholder = 'owner (account)';
+    fields.appendChild(owner);
+    const errSpan = document.createElement('div');
+    errSpan.className = 'err';
+    fields.appendChild(errSpan);
+    const actions = tr.lastElementChild;
+    const approve = document.createElement('button');
+    approve.textContent = 'approve';
+    approve.onclick = () => approvePending(c.name, n.id, owner.value, n.device_name || '', errSpan);
+    actions.appendChild(approve);
+    const reject = document.createElement('button');
+    reject.textContent = 'reject';
+    reject.onclick = () => delNode(c.name, n.id);
+    actions.appendChild(reject);
+    t.appendChild(tr);
+  }
+  el.appendChild(t);
+}
+async function approvePending(comm, id, owner, name, errEl) {
+  errEl.textContent = '';
+  if (!owner) { errEl.textContent = 'enter an existing account name to own this node'; return; }
+  const r = await fetch('/admin/api/c/' + comm + '/nodes/' + id + '/approve',
+    {method: 'POST', headers: authHeaders(true), body: JSON.stringify({owner, name})});
+  if (!r.ok) { errEl.textContent = await r.text(); return; }
+  await refresh();
 }
 function closeViews() {
   document.getElementById('nodeEdit').style.display = 'none';
@@ -799,7 +962,40 @@ function openEdit(comm, id) {
   document.getElementById('editIP').value = n.ip || '';
   document.getElementById('editMAC').value = n.mac || '';
   document.getElementById('editExit').checked = !!n.exit_node;
+  renderExitHint(n);
   renderRoutes(comm, id);
+  renderRoutesHint(comm, n);
+}
+// renderExitHint/renderRoutesHint surface nodes.go's handleAnnounce self-report (device_name,
+// exit_capable, routable_nets — never logged in, proved only by key possession) next to the
+// operator's own exit-node/routes controls built earlier (2026-12-30): informational and
+// suggestion only, "take it into account" per the request that asked for this, not an enforced
+// policy — the operator still has the final say, same as everywhere else on this page.
+function renderExitHint(n) {
+  const el = document.getElementById('editExitHint');
+  if (!n.device_name && !n.serial && n.exit_capable === undefined) { el.style.display = 'none'; return; }
+  let text = 'self-reported: ' + (n.exit_capable ? 'this device says it CAN be an exit node' : 'this device has not reported exit capability');
+  if (n.device_name) text += ' — device name "' + n.device_name + '"';
+  if (n.serial) text += ', serial ' + n.serial;
+  el.textContent = text;
+  el.style.display = 'block';
+}
+function renderRoutesHint(comm, n) {
+  const el = document.getElementById('editRoutesHint');
+  const already = new Set((commCache[comm].routes || []).filter(rt => rt.via === n.id).map(rt => rt.cidr));
+  const suggestions = (n.routable_nets || []).filter(cidr => !already.has(cidr));
+  if (suggestions.length === 0) { el.style.display = 'none'; return; }
+  el.innerHTML = '';
+  const label = document.createElement('div');
+  label.textContent = 'this device self-reports it could also route:';
+  el.appendChild(label);
+  for (const cidr of suggestions) {
+    const b = document.createElement('button');
+    b.textContent = 'add ' + cidr;
+    b.onclick = () => { document.getElementById('newRouteCIDR').value = cidr; addRoute(); };
+    el.appendChild(b);
+  }
+  el.style.display = 'block';
 }
 function renderRoutes(comm, id) {
   const c = commCache[comm];
@@ -857,12 +1053,16 @@ async function addRoute() {
   document.getElementById('newRoutePrio').value = '';
   await reloadComm(editing.comm);
   renderRoutes(editing.comm, editing.id);
+  const n = findNode(editing.comm, editing.id);
+  if (n) renderRoutesHint(editing.comm, n);
 }
 async function delRoute(comm, id, cidr) {
   const key = cidr.replace('/', '_');
   await fetch('/admin/api/c/' + comm + '/routes/' + key + '?via=' + id, {method: 'DELETE', headers: authHeaders()});
   await reloadComm(comm);
   renderRoutes(comm, id);
+  const n = findNode(comm, id);
+  if (n) renderRoutesHint(comm, n);
 }
 async function reloadComm(comm) {
   const r = await fetch('/admin/api/c/' + comm, {headers: authHeaders()});

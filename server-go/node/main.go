@@ -80,6 +80,14 @@ func main() {
 	name := flag.String("name", "", "name to register this node under (relay mode; default: hostname)")
 	relayCAFile := flag.String("relay-cafile", "", "PEM file of the CA that signed the relay's TLS certificate (relay mode, https:// URLs only); omit to trust the system roots")
 
+	// pre-login announce (announce.go): purely self-reported, operator-supplied — this node does not
+	// probe its own routing table or internet reachability, it only repeats what it's told.
+	deviceName := flag.String("device-name", "", "device name sent to relays before login, so a new node shows up identifiable in /admin while pending approval (relay mode; default: hostname)")
+	serial := flag.String("serial", "", "device serial number sent to relays before login, alongside -device-name (relay mode; optional, not auto-detected)")
+	exitCapable := flag.Bool("exit-capable", false, "tell relays this node could serve as an exit node, before login (relay mode; the operator still has to turn it on in /admin — see server-go/README.md)")
+	var routableNets stringSliceFlag
+	flag.Var(&routableNets, "routable-net", "a network this node could route (CIDR), told to relays before login; repeat for more than one (relay mode)")
+
 	natcheck := flag.String("natcheck", "", "host:port of a relay's STUN service (its -stun-port): measure this machine's NAT and exit, without joining anything")
 	natcheckAltPort := flag.Int("natcheck-alt-port", 0, "the relay's alt STUN port (default: the -natcheck port + 1)")
 	natcheckChangePort := flag.Int("natcheck-change-port", 0, "the relay's change STUN port (default: the -natcheck port + 2)")
@@ -105,13 +113,21 @@ func main() {
 
 	switch {
 	case *relayURL != "":
-		runRelayMode(me, splitRelayURLs(*relayURL), *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR, *relayCAFile)
+		runRelayMode(me, splitRelayURLs(*relayURL), *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR, *relayCAFile,
+			*deviceName, *serial, *exitCapable, routableNets)
 	case *peerAddr != "" && *peerPubFile != "":
 		runDirectMode(me, *peerAddr, *peerPubFile, *listen, *ifname, *tunCIDR, *initiate)
 	default:
 		log.Fatal("usage: either (-peer and -peer-pub-file) for direct mode, or (-relay-url, -user, -password-file) for relay mode")
 	}
 }
+
+// stringSliceFlag implements flag.Value so -routable-net can repeat (flag.String only keeps the
+// last occurrence).
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string     { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error { *s = append(*s, v); return nil }
 
 func hexID(b []byte) string {
 	const hexdigits = "0123456789abcdef"
@@ -163,7 +179,8 @@ func runDirectMode(me *Identity, peerAddr, peerPubFile, listen, ifname, tunCIDR 
 
 // --- via-relay mode: discovers and meshes with every other community member (mesh.go). ---
 
-func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFile, peerNodeID, name, ifname, tunCIDR, relayCAFile string) {
+func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFile, peerNodeID, name, ifname, tunCIDR, relayCAFile string,
+	deviceName, serial string, exitCapable bool, routableNets []string) {
 	if user == "" || passwordFile == "" {
 		log.Fatal("relay mode needs -user and -password-file")
 	}
@@ -175,13 +192,19 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 	if err != nil {
 		log.Fatalf("-relay-cafile: %v", err)
 	}
-	rc, err := dialRelayClient(relayURLs, community, user, strings.TrimSpace(string(pwBytes)), tlsCfg)
-	if err != nil {
-		log.Fatalf("relay login: %v", err)
-	}
 	label := name
 	if label == "" {
 		label, _ = os.Hostname()
+	}
+	announceLabel := deviceName
+	if announceLabel == "" {
+		announceLabel = label
+	}
+	announceToRelays(relayURLs, tlsCfg, community, me, announceLabel, serial, exitCapable, routableNets)
+
+	rc, err := dialRelayClient(relayURLs, community, user, strings.TrimSpace(string(pwBytes)), tlsCfg)
+	if err != nil {
+		log.Fatalf("relay login: %v", err)
 	}
 	myIDHex := hexID(me.NodeID())
 	reg, err := rc.RegisterNode(community, myIDHex, me.Pub, label, freshPoP(rc, me, community, myIDHex))

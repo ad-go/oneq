@@ -25,7 +25,10 @@ func newTestStoreForNodeEdit(t *testing.T) *Store {
 	return s
 }
 
-const testNodeID = "abcd1234abcd1234abcd1234abcd1234"
+const (
+	testNodeID  = "abcd1234abcd1234abcd1234abcd1234"
+	testNodeID2 = "11112222333344445555666677778888"
+)
 
 func putEditReq(comm, id, body string) (*httptest.ResponseRecorder, *http.Request) {
 	req := httptest.NewRequest("PUT", "/admin/api/c/"+comm+"/nodes/"+id, strings.NewReader(body))
@@ -114,6 +117,24 @@ func TestAdminEditNodeRejectsIPCollision(t *testing.T) {
 
 	h := handleAdminEditNode(s)
 	rec, req := putEditReq("oneq", testNodeID, `{"name":"a","owner":"alice","ip":"10.10.0.6","mac":"02:aa:bb:cc:dd:ee"}`)
+	h(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminEditNodeRejectsMACCollision(t *testing.T) {
+	s := newTestStoreForNodeEdit(t)
+	if err := s.UpsertNode("oneq", testNodeID, &NodeRecord{Pub: "pub", Name: "a", IP: "10.10.0.5", MAC: "02:aa:bb:cc:dd:ee", Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	const other = "ffff1234ffff1234ffff1234ffff1234"
+	if err := s.UpsertNode("oneq", other, &NodeRecord{Pub: "pub2", Name: "b", IP: "10.10.0.6", MAC: "02:ff:ff:ff:ff:ff", Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := handleAdminEditNode(s)
+	rec, req := putEditReq("oneq", testNodeID, `{"name":"a","owner":"alice","ip":"10.10.0.5","mac":"02:ff:ff:ff:ff:ff"}`)
 	h(rec, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409, body=%s", rec.Code, rec.Body.String())
@@ -219,5 +240,122 @@ func TestAdminExportNodeRejectsShortPasswords(t *testing.T) {
 	}
 	if u.Hash != "irrelevant-old-hash" {
 		t.Fatal("password was changed despite validation failure")
+	}
+}
+
+func approveReq(comm, id, body string) (*httptest.ResponseRecorder, *http.Request) {
+	req := httptest.NewRequest("POST", "/admin/api/c/"+comm+"/nodes/"+id+"/approve", strings.NewReader(body))
+	req.SetPathValue("comm", comm)
+	req.SetPathValue("nid", id)
+	return httptest.NewRecorder(), req
+}
+
+func TestAdminApprovePendingAllocatesAndSetsOwner(t *testing.T) {
+	s := newTestStoreForNodeEdit(t)
+	if err := s.AddUser("oneq", "alice", "hash", "user", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertAnnounce("oneq", testNodeID, "pub", "my-laptop", "SN-1", true, []string{"192.168.9.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := handleAdminApprovePending(s)
+	rec, req := approveReq("oneq", testNodeID, `{"owner":"alice"}`)
+	h(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var out struct{ ID, Name, IP, MAC, Owner string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Owner != "alice" || out.Name != "my-laptop" || out.IP == "" || out.MAC == "" {
+		t.Fatalf("approve result = %+v", out)
+	}
+
+	r, err := s.GetNode("oneq", testNodeID)
+	if err != nil || r == nil {
+		t.Fatalf("GetNode: %v, %v", r, err)
+	}
+	if r.Pending {
+		t.Fatal("approved node is still reported as pending")
+	}
+	if r.IP != out.IP || r.MAC != out.MAC || r.Owner != "alice" {
+		t.Fatalf("stored record disagrees with response: %+v", r)
+	}
+	// the self-reported hints must survive approval untouched
+	if r.DeviceName != "my-laptop" || r.Serial != "SN-1" || !r.ExitCapable || len(r.RoutableNets) != 1 {
+		t.Fatalf("self-reported fields lost on approval: %+v", r)
+	}
+}
+
+func TestAdminApprovePendingNameOverride(t *testing.T) {
+	s := newTestStoreForNodeEdit(t)
+	if err := s.AddUser("oneq", "alice", "hash", "user", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertAnnounce("oneq", testNodeID, "pub", "device-reported-name", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	h := handleAdminApprovePending(s)
+	rec, req := approveReq("oneq", testNodeID, `{"owner":"alice","name":"admin-chosen-name"}`)
+	h(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	r, err := s.GetNode("oneq", testNodeID)
+	if err != nil || r == nil {
+		t.Fatalf("GetNode: %v, %v", r, err)
+	}
+	if r.Name != "admin-chosen-name" {
+		t.Fatalf("name = %q, want the admin's override", r.Name)
+	}
+}
+
+func TestAdminApprovePendingRejectsUnknownOwner(t *testing.T) {
+	s := newTestStoreForNodeEdit(t)
+	if err := s.UpsertAnnounce("oneq", testNodeID, "pub", "x", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	h := handleAdminApprovePending(s)
+	rec, req := approveReq("oneq", testNodeID, `{"owner":"nobody"}`)
+	h(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminApprovePendingRejectsAlreadyOwned(t *testing.T) {
+	s := newTestStoreForNodeEdit(t)
+	if err := s.AddUser("oneq", "alice", "hash", "user", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertNode("oneq", testNodeID, &NodeRecord{Pub: "pub", Name: "a", IP: "10.10.0.5", MAC: "02:aa:bb:cc:dd:ee", Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	h := handleAdminApprovePending(s)
+	rec, req := approveReq("oneq", testNodeID, `{"owner":"alice"}`)
+	h(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409 (already a member, not pending)", rec.Code)
+	}
+}
+
+func TestAdminApprovePendingEnforcesOwnerQuota(t *testing.T) {
+	s := newTestStoreForNodeEdit(t)
+	if err := s.AddUser("oneq", "alice", "hash", "user", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertNode("oneq", testNodeID2, &NodeRecord{Pub: "pub2", Name: "already-owns-one", IP: "10.10.0.5", MAC: "02:aa:bb:cc:dd:ee", Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertAnnounce("oneq", testNodeID, "pub", "x", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	h := handleAdminApprovePending(s)
+	rec, req := approveReq("oneq", testNodeID, `{"owner":"alice"}`)
+	h(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 (quota), body = %s", rec.Code, rec.Body.String())
 	}
 }

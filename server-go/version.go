@@ -9,5 +9,12 @@ package main
 // repeated writes. 0.4.0 (2026-12-30): admin page node edit (name/owner/IP/MAC) and
 // exit-node/routed-network management in a dedicated view, plus an encrypted client-install
 // export (exportcrypto, decrypt-export) that sets a fresh account password and bundles it with
-// the node's settings, encrypted under a separate export passphrase.
-const Version = "0.4.0"
+// the node's settings, encrypted under a separate export passphrase. 0.5.0 (2026-12-30): pre-login
+// enrollment — a node proves possession of its own key (pop.go) and announces its device name/
+// serial and self-reported exit/routing capability before ever logging in (nodes.go's
+// handleAnnounce), landing as a Pending registry row the admin page now lists separately, with
+// approve (picks an owner, allocates IP/MAC the same way a normal first join does) and reject
+// (the existing node delete). The edit view surfaces the self-reported hints next to the
+// operator's own exit-node/routed-network controls. server-go/node gained the client side
+// (announce.go) on by default, plus -device-name/-serial/-exit-capable/-routable-net flags.
+const Version = "0.5.0"

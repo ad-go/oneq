@@ -257,6 +257,11 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg, *origin))))
 	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(store))))
 	mux.HandleFunc("POST /v1/c/{comm}/nodes/{nid}/challenge", rateLimited(rl, requireAuth(auth, handleChallenge(popSecret))))
+	// Pre-login enrollment (nodes.go's handleAnnounce header): a node that has never logged in
+	// proves possession of its own key and nothing else, so unlike every other /v1 route below,
+	// these two are deliberately not behind requireAuth/requireCommAdmin — only rate-limited.
+	mux.HandleFunc("POST /v1/c/{comm}/announce/{nid}/challenge", rateLimited(rl, handleChallenge(popSecret)))
+	mux.HandleFunc("POST /v1/c/{comm}/announce", rateLimited(rl, handleAnnounce(store, popSecret)))
 	mux.HandleFunc("GET /v1/c/{comm}", rateLimited(rl, requireAuth(auth, handleComm(store))))
 
 	mux.HandleFunc("GET /v1/c/{comm}/routes", rateLimited(rl, requireAuth(auth, handleListRoutes(store))))
@@ -322,6 +327,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminEditNode(store)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/export", requireAdmin(acfg, handleAdminExportNode(store, fpm)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/approve", requireAdmin(acfg, handleAdminApprovePending(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/routes/{net}", requireAdmin(acfg, asAdminClaims(handlePutRoute(store))))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/routes/{net}", requireAdmin(acfg, asAdminClaims(handleDelRoute(store))))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/exit-node/{nid}", requireAdmin(acfg, asAdminClaims(handlePutExitNode(store))))

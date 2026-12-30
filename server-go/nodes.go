@@ -13,11 +13,21 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 )
+
+// nonNilStrings turns a nil slice into [] for JSON, same as the inline closure handleListNodes
+// already used for Endpoints below, factored out since handleAdminComm (admin.go) now needs it too.
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
 
 // deriveMAC mirrors meshdb.derive_mac: sha256("mac"+node_id+salt byte), 0x02 prefix (locally administered, unicast) + 5 bytes.
 func deriveMAC(nodeID []byte, salt byte) string {
@@ -285,6 +295,109 @@ func handleChallenge(popSecret []byte) http.HandlerFunc {
 	}
 }
 
+const (
+	maxDeviceNameLen  = 128
+	maxAnnounceNets   = 8
+	maxPendingPerComm = 200
+)
+
+// handleAnnounce is the only way into the registry for a node that has never logged in: proof of
+// possession of its own key (pop.go) is the only authentication (see handleAnnounceChallenge's
+// wiring in main.go — the challenge for it is the same handleChallenge, just reached without
+// requireAuth), never a community account. A brand new node id becomes a Pending row (no owner,
+// no address — see UpsertAnnounce); an id that already exists, pending or a full member, only ever
+// has these 4 self-reported columns refreshed, so a node can re-announce on every start without
+// disturbing anything the operator set in /admin.
+func handleAnnounce(store *Store, popSecret []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm := req.PathValue("comm")
+		c, err := store.GetCommunity(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if c == nil {
+			http.Error(w, "unknown community", http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Pub          string       `json:"pub"`
+			PoP          *popProofMsg `json:"pop"`
+			DeviceName   string       `json:"device_name"`
+			Serial       string       `json:"serial"`
+			ExitCapable  bool         `json:"exit_capable"`
+			RoutableNets []string     `json:"routable_nets"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		pub, err := base64.StdEncoding.DecodeString(body.Pub)
+		if err != nil {
+			http.Error(w, "bad public key", http.StatusBadRequest)
+			return
+		}
+		sum := sha256.Sum256(pub)
+		nid := hex.EncodeToString(sum[:16])
+		if body.PoP == nil || !VerifyPoP(popSecret, nid, body.PoP, time.Now()) {
+			http.Error(w, "proof of possession required", http.StatusForbidden)
+			return
+		}
+		if len(body.DeviceName) > maxDeviceNameLen || len(body.Serial) > maxDeviceNameLen {
+			http.Error(w, "device_name/serial too long", http.StatusBadRequest)
+			return
+		}
+		if len(body.RoutableNets) > maxAnnounceNets {
+			http.Error(w, fmt.Sprintf("at most %d routable networks", maxAnnounceNets), http.StatusBadRequest)
+			return
+		}
+		_, commNet, err := net.ParseCIDR(c.Subnet)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		nets := make([]string, 0, len(body.RoutableNets))
+		for _, cidr := range body.RoutableNets {
+			ip, ipnet, err := net.ParseCIDR(cidr)
+			if err != nil || ipnet.IP.To4() == nil || !ip.Equal(ipnet.IP) {
+				http.Error(w, "bad routable network "+cidr+" (use a.b.c.d/prefix with the network address)", http.StatusBadRequest)
+				return
+			}
+			if isUnroutableIPv4(ipnet.IP) || isUnroutableIPv4(broadcastOf(ipnet)) {
+				http.Error(w, "loopback, multicast, link-local and reserved networks cannot be announced as routable", http.StatusBadRequest)
+				return
+			}
+			if networksOverlap(ipnet, commNet) {
+				http.Error(w, "a routable network cannot overlap the community's own subnet", http.StatusBadRequest)
+				return
+			}
+			nets = append(nets, ipnet.String())
+		}
+		cur, err := store.GetNode(comm, nid)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if cur == nil {
+			pending, err := store.CountPending(comm)
+			if err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+			if pending >= maxPendingPerComm {
+				http.Error(w, "too many pending enrollments, try again later", http.StatusTooManyRequests)
+				return
+			}
+		}
+		if err := store.UpsertAnnounce(comm, nid, body.Pub, body.DeviceName, body.Serial, body.ExitCapable, nets); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"id": nid, "pending": cur == nil || cur.Pending})
+	}
+}
+
 // handleListNodes mirrors h_list_nodes: {"nodes": [...members()...], "routes": [...], "origin": ...}
 // — a richer shape than a bare node array, matched here (not the bare array this prototype used
 // before 2026-11-09) so relayclient.go's real wire format matches oneqrelay.py's.
@@ -301,7 +414,7 @@ func handleListNodes(store *Store, reg *registry, origin string) http.HandlerFun
 			online := reg.get(comm+"/"+id) != nil
 			item := map[string]any{
 				"id": id, "pub": r.Pub, "ip": r.IP, "mac": r.MAC, "name": r.Name, "owner": r.Owner,
-				"online": online, "offer": r.Offer, "exit_node": r.ExitNode, "endpoints": func() []string { if r.Endpoints == nil { return []string{} }; return r.Endpoints }(),
+				"online": online, "offer": r.Offer, "exit_node": r.ExitNode, "endpoints": nonNilStrings(r.Endpoints),
 			}
 			if r.NatType != "" {
 				item["nat"] = map[string]any{"type": r.NatType}

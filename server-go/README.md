@@ -46,6 +46,7 @@ to the real Python function and vice versa. See each file's header comment and i
 | `fed.go`'s `fedPeerManager` | `oneqadmin.py`'s `h_peer_add`/`h_peer_del` — runtime federation peer management | live: admin API adds a peer, a federation link comes up on both relays; admin API removes it, the link drops and does not reconnect |
 | `tls.go` | `pqtls.py`'s `client_context`/`server_context` + `pq_openssl.cnf` (TLS 1.3 only, X25519MLKEM768 only, no fallback) | **cross-language**: the real `pqtls.client_context()` (PQ-only OpenSSL config, no other group to fall back to) completes a handshake against this relay's `-tls-cert`/`-tls-key` HTTPS listener; the Go node's full login/register/WebSocket-connect flow (`node/tls.go`'s matching client config) completes the same way against it, cert-verified against a CA via `-relay-cafile` |
 | `secrets.go` | `oneqrelay.py`'s `load_secret`/`load_admin_password`, `oneqtotp.TotpStore`'s JSON format | live: a real base64 secret file accepted; wrong mode (644) and a too-short secret both rejected with the same messages `oneqrelay.py` gives |
+| `nodes.go`'s `handleAnnounce`/`POST /v1/c/{comm}/announce[/{nid}/challenge]`, `node/announce.go` | not present in `oneqrelay.py`/`oneqnode.py` — new in this Go prototype (2026-12-30) | live, real process to real process (`node/announce_integration_test.go`: builds and runs the real relay binary, a real `node` process announces against it over HTTP, full PoP round trip included) and against the real localhost admin page in a browser (Pending section, approve/reject, exit/route hints) |
 
 `store.go` fixed a real bug along the way: before persistence, the federation secret was random
 per process, so **every restart silently broke every federation link and invalidated every live
@@ -66,6 +67,20 @@ continuing to register correctly under these new checks (see `node/README.md`).
   (`admin.go`). Node edit (name/owner/IP/MAC, `AdminUpdateNode`), exit-node toggling and routed-
   network management (CIDR via a node) *are* in the page now (2026-12-30), each node row has
   "edit"/"download"/"delete", and edit opens a dedicated view, not the earlier `prompt()`.
+- Pre-login enrollment (2026-12-30, see the table above): a node that has never logged in proves
+  possession of its own key (`pop.go`'s `MakeChallenge`/`VerifyPoP`) and announces a device name/
+  serial plus self-reported exit/routing capability (`handleAnnounce`), landing as a Pending row
+  (`NodeRecord.Pending`, `owner == ""`) the admin page lists under "Pending enrollment" with
+  approve (`handleAdminApprovePending`: picks an owner account, allocates IP/MAC the same way a
+  normal first join does) and reject (the existing node delete — nothing pending-specific to
+  undo). The edit view shows the self-reported hints (exit-capable, suggested routable networks as
+  one-click "add" buttons) next to the operator's own exit-node/routes controls — informational
+  only, the operator still decides; this never auto-enables anything. `server-go/node` announces by
+  default before every login (`announce.go`, best-effort — a relay without this endpoint, or the
+  real `oneqrelay.py`, just 404s and is ignored); `-device-name`/`-serial`/`-exit-capable`/
+  `-routable-net` (repeatable) let the operator tell it what to report, since the node does not
+  probe its own routing table or reachability. Not ported to the Python node/relay or the Rust
+  client.
 - Update-checking UI (and the update-check feature itself — GitHub release polling, SHA-256
   download verification — isn't ported to Go at all; see `CLAUDE.md` for where that lives in Python/
   Rust/Flutter).

@@ -26,10 +26,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Schema changes in this prototype are not migrated (no ALTER TABLE on upgrade) — a database file
-// from before 2026-11-09's admin/routes/relay-delegation/PoP work needs to be deleted and recreated
-// to pick up the new columns/tables below. Acceptable here since nothing has deployed this beyond
-// WSL test runs; a real deployment would need real migrations.
+// Schema changes in this prototype mostly aren't migrated (no ALTER TABLE on upgrade) — a database
+// file from before 2026-11-09's admin/routes/relay-delegation/PoP work needs to be deleted and
+// recreated to pick up the columns/tables from that round. This stopped being true once this
+// prototype went to x/y/z with real data (2026-12-09): new NOT NULL columns added since then are
+// migrated additively in OpenStore (addColumnIfMissing below) instead.
 const schema = `
 CREATE TABLE IF NOT EXISTS communities (
 	name TEXT PRIMARY KEY,
@@ -61,6 +62,10 @@ CREATE TABLE IF NOT EXISTS nodes (
 	exit_node_by TEXT NOT NULL DEFAULT '',
 	pop INTEGER NOT NULL DEFAULT 0,
 	endpoints TEXT NOT NULL DEFAULT '',
+	device_name TEXT NOT NULL DEFAULT '',
+	serial TEXT NOT NULL DEFAULT '',
+	exit_capable INTEGER NOT NULL DEFAULT 0,
+	routable_nets TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (comm, id)
 );
 CREATE TABLE IF NOT EXISTS routes (
@@ -105,7 +110,29 @@ func OpenStore(path, keyPath string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
+	for _, col := range []string{
+		"device_name TEXT NOT NULL DEFAULT ''",
+		"serial TEXT NOT NULL DEFAULT ''",
+		"exit_capable INTEGER NOT NULL DEFAULT 0",
+		"routable_nets TEXT NOT NULL DEFAULT ''",
+	} {
+		if err := addColumnIfMissing(db, "nodes", col); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate nodes: %w", err)
+		}
+	}
 	return &Store{db: db, masterKey: masterKey}, nil
+}
+
+// addColumnIfMissing runs "ALTER TABLE table ADD COLUMN colDef" (SQLite has no ADD COLUMN IF NOT
+// EXISTS), swallowing only the "duplicate column name" error a column that's already there (CREATE
+// TABLE IF NOT EXISTS on a fresh database, or a previous run of this same migration) produces.
+func addColumnIfMissing(db *sql.DB, table, colDef string) error {
+	_, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN " + colDef)
+	if err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return err
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -392,6 +419,19 @@ type NodeRecord struct {
 	Pub, Name, IP, MAC, Owner, NatType, ExitNodeBy string
 	Offer, ExitNode, PoP                           bool
 	Endpoints                                      []string // "ip:port" candidates this node reported reaching it at (set_presence in meshdb.py; simplified here to live on the node row, not a separate TTL presence record — see nodes.go's header)
+
+	// Self-reported at announce time (nodes.go's handleAnnounce), before the node has even logged
+	// in — proved only by possession of its own key (VerifyPoP), never by a community account. The
+	// admin page surfaces these as hints; they never drive ExitNode/the routes table by themselves
+	// (see handleAdminApprovePending/handleAdminEditNode) — the operator still decides.
+	DeviceName   string
+	Serial       string
+	ExitCapable  bool
+	RoutableNets []string
+
+	// Pending is true once Owner == "": a record created by announce alone, with no account behind
+	// it yet (IP/MAC are also unset). Derived, not stored.
+	Pending bool
 }
 
 func (s *Store) UpsertNode(comm, id string, r *NodeRecord) error {
@@ -412,6 +452,19 @@ func (s *Store) AdminUpdateNode(comm, id, name, ip, mac, owner string) error {
 	return err
 }
 
+// UpsertAnnounce is handleAnnounce's write path (nodes.go): the self-reported columns only, for a
+// caller that has proved possession of the key but nothing else. On a brand new node id this
+// creates a Pending row (owner/name/ip/mac all ""); on an existing one — pending or already a full
+// member — it only ever refreshes these 4 columns, never owner/name/ip/mac/exit_node/routes.
+func (s *Store) UpsertAnnounce(comm, id, pub, deviceName, serial string, exitCapable bool, routableNets []string) error {
+	_, err := s.db.Exec(`INSERT INTO nodes (comm, id, pub, ip, mac, device_name, serial, exit_capable, routable_nets)
+		VALUES (?, ?, ?, '', '', ?, ?, ?, ?)
+		ON CONFLICT(comm, id) DO UPDATE SET device_name = excluded.device_name, serial = excluded.serial,
+			exit_capable = excluded.exit_capable, routable_nets = excluded.routable_nets`,
+		comm, id, pub, deviceName, serial, exitCapable, joinEndpoints(routableNets))
+	return err
+}
+
 func joinEndpoints(eps []string) string { return strings.Join(eps, ",") }
 func splitEndpoints(s string) []string {
 	if s == "" {
@@ -420,25 +473,35 @@ func splitEndpoints(s string) []string {
 	return strings.Split(s, ",")
 }
 
+const nodeColumns = "pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop, endpoints, device_name, serial, exit_capable, routable_nets"
+
+func scanNode(r *NodeRecord, scan func(...any) error) error {
+	var offer, exitNode, pop, exitCapable int
+	var endpoints, routableNets string
+	if err := scan(&r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop, &endpoints,
+		&r.DeviceName, &r.Serial, &exitCapable, &routableNets); err != nil {
+		return err
+	}
+	r.Offer, r.ExitNode, r.PoP, r.ExitCapable = offer != 0, exitNode != 0, pop != 0, exitCapable != 0
+	r.Endpoints = splitEndpoints(endpoints)
+	r.RoutableNets = splitEndpoints(routableNets)
+	r.Pending = r.Owner == ""
+	return nil
+}
+
 func (s *Store) GetNode(comm, id string) (*NodeRecord, error) {
 	var r NodeRecord
-	var offer, exitNode, pop int
-	var endpoints string
-	err := s.db.QueryRow("SELECT pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop, endpoints FROM nodes WHERE comm = ? AND id = ?",
-		comm, id).Scan(&r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop, &endpoints)
-	if errors.Is(err, sql.ErrNoRows) {
+	row := s.db.QueryRow("SELECT "+nodeColumns+" FROM nodes WHERE comm = ? AND id = ?", comm, id)
+	if err := scanNode(&r, row.Scan); errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return nil, err
 	}
-	r.Offer, r.ExitNode, r.PoP = offer != 0, exitNode != 0, pop != 0
-	r.Endpoints = splitEndpoints(endpoints)
 	return &r, nil
 }
 
 func (s *Store) ListNodes(comm string) (map[string]*NodeRecord, error) {
-	rows, err := s.db.Query("SELECT id, pub, name, ip, mac, owner, offer, nat_type, exit_node, exit_node_by, pop, endpoints FROM nodes WHERE comm = ?", comm)
+	rows, err := s.db.Query("SELECT id, "+nodeColumns+" FROM nodes WHERE comm = ?", comm)
 	if err != nil {
 		return nil, err
 	}
@@ -446,22 +509,29 @@ func (s *Store) ListNodes(comm string) (map[string]*NodeRecord, error) {
 	out := map[string]*NodeRecord{}
 	for rows.Next() {
 		var id string
-		var offer, exitNode, pop int
-		var endpoints string
 		r := &NodeRecord{}
-		if err := rows.Scan(&id, &r.Pub, &r.Name, &r.IP, &r.MAC, &r.Owner, &offer, &r.NatType, &exitNode, &r.ExitNodeBy, &pop, &endpoints); err != nil {
+		if err := scanNode(r, func(dst ...any) error { return rows.Scan(append([]any{&id}, dst...)...) }); err != nil {
 			return nil, err
 		}
-		r.Offer, r.ExitNode, r.PoP = offer != 0, exitNode != 0, pop != 0
-		r.Endpoints = splitEndpoints(endpoints)
 		out[id] = r
 	}
 	return out, rows.Err()
 }
 
+// CountNodes excludes pending rows (owner == "", created by announce alone): they haven't been
+// approved into the community yet, so they must not be able to fill up max_nodes and block real
+// registrations — a flood of unauthenticated announces is cheap for an attacker otherwise.
 func (s *Store) CountNodes(comm string) (int, error) {
 	var n int
-	err := s.db.QueryRow("SELECT COUNT(*) FROM nodes WHERE comm = ?", comm).Scan(&n)
+	err := s.db.QueryRow("SELECT COUNT(*) FROM nodes WHERE comm = ? AND owner != ''", comm).Scan(&n)
+	return n, err
+}
+
+// CountPending mirrors CountNodes for the opposite set — its own cap (handleAnnounce) so the same
+// flood can't grow the table without bound either.
+func (s *Store) CountPending(comm string) (int, error) {
+	var n int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM nodes WHERE comm = ? AND owner = ''", comm).Scan(&n)
 	return n, err
 }
 
