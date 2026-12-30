@@ -61,9 +61,11 @@ continuing to register correctly under these new checks (see `node/README.md`).
 
 ## What's not implemented
 
-- The admin page's own HTML has no forms yet for the community/user CRUD, routes, relay-delegation
-  or exit-node APIs above — they're reachable (and were verified) over HTTP, just not clickable in
-  `adminHTML` (`admin.go`), which still only renders the node overview/delete table.
+- The admin page's own HTML has no forms yet for the community/user CRUD or relay-delegation APIs
+  above — they're reachable (and were verified) over HTTP, just not clickable in `adminHTML`
+  (`admin.go`). Node edit (name/owner/IP/MAC, `AdminUpdateNode`), exit-node toggling and routed-
+  network management (CIDR via a node) *are* in the page now (2026-12-30), each node row has
+  "edit"/"download"/"delete", and edit opens a dedicated view, not the earlier `prompt()`.
 - Update-checking UI (and the update-check feature itself — GitHub release polling, SHA-256
   download verification — isn't ported to Go at all; see `CLAUDE.md` for where that lives in Python/
   Rust/Flutter).
@@ -160,10 +162,25 @@ GOOS=linux   GOARCH=amd64 go build -o oneqrelay-go-linux .   # or darwin/amd64, 
   (`POST/PUT/DELETE /admin/api/communities`\|`/c/{comm}`\|`/c/{comm}/users[/{user}]`) and, with
   `-origin`, federation peers at runtime (`POST/DELETE /admin/api/federation/peers`) — see the table
   above; none of this has a form in the HTML page yet, so it's curl/API-only for now.
-- Routes, relay delegation and exit-node marking are managed through the public
-  `/v1/c/{comm}/routes`\|`relays`\|`exit-node/{nid}` endpoints (bearer token for that community,
-  and the token's account must have role `admin` for anything but reading) — not through the admin
-  page, matching `oneqrelay.py`.
+- Relay delegation is still managed only through the public `/v1/c/{comm}/relays` endpoint (bearer
+  token for that community, role `admin`) — not through the admin page, matching `oneqrelay.py`.
+  Routes and exit-node marking now also have admin-page equivalents (`/admin/api/c/{comm}/routes/
+  {net}`, `/admin/api/c/{comm}/exit-node/{nid}`): same handlers as the public endpoints (`routes.go`),
+  just reached through `requireAdmin` (the operator password) with a synthetic `claims` value
+  (`asAdminClaims` in `admin.go`) instead of `requireCommAdmin`'s community bearer token — the
+  handlers only ever read `claimsFrom(req).User` for the audit "by" field, so that's all they need.
+- The node "download" button (2026-12-30) sets a brand-new password on the node's owning account
+  (`POST /admin/api/c/{comm}/nodes/{nid}/export`; the admin page never has the real existing one —
+  only its scrypt hash is stored) and returns the full client-import settings file — including that
+  real password — encrypted under a second, export-only passphrase (`exportcrypto`, AES-256-GCM +
+  scrypt, same cost as the account password hash). Decrypt with `decrypt-export` before importing
+  into a client:
+  ```sh
+  go run ./decrypt-export oneq-settings-m.enc.json oneq-settings-m.json
+  ```
+  (passphrase read from stdin, never a flag). The plain `GET .../nodes/{nid}/settings` endpoint this
+  replaced is gone — every export now goes through the encrypted path, since it is the only one that
+  can carry a real, working password.
 
 ## Test
 

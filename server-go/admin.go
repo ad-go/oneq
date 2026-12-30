@@ -11,15 +11,19 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+
+	"oneqrelaygo/exportcrypto"
 )
 
 // nameRe mirrors meshdb.NAME_RE: community and user names.
@@ -111,6 +115,17 @@ func requireAdmin(cfg *adminConfig, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// asAdminClaims lets the admin page reuse the community-admin handlers in routes.go (handlePutRoute,
+// handleDelRoute, handlePutExitNode, handleDelExitNode) under requireAdmin's operator-password auth
+// instead of requireCommAdmin's community-account bearer token: those handlers read claimsFrom(req)
+// for the "by" field and nothing else, so a synthetic admin claims value is all they need.
+func asAdminClaims(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		c := &claims{Comm: req.PathValue("comm"), User: "admin-page", Role: "admin"}
+		next(w, req.WithContext(context.WithValue(req.Context(), claimsCtxKey{}, c)))
+	}
+}
+
 func handleAdminOverview(store *Store, reg *registry) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		commList, err := store.ListCommunities()
@@ -147,6 +162,168 @@ func handleAdminDeleteNode(store *Store) http.HandlerFunc {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// macRe accepts the colon-separated lower/upper hex MAC format createAndConfigureTAP expects.
+var macRe = regexp.MustCompile(`^(?i:[0-9a-f]{2}(:[0-9a-f]{2}){5})$`)
+
+// handleAdminEditNode lets the operator edit a node's name, owner, IP and MAC in one save (the
+// fields UpsertNode's own ON CONFLICT clause deliberately never touches — see AdminUpdateNode).
+// exit-node and routed-network edits go through the existing exit-node/routes endpoints instead
+// (wired under /admin/api/... too, via asAdminClaims), not through this one.
+func handleAdminEditNode(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm, nid := req.PathValue("comm"), req.PathValue("nid")
+		var body struct{ Name, Owner, IP, MAC string }
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if body.Name != "" && !nameRe.MatchString(body.Name) {
+			http.Error(w, "invalid name", http.StatusBadRequest)
+			return
+		}
+		if !nameRe.MatchString(body.Owner) {
+			http.Error(w, "invalid owner", http.StatusBadRequest)
+			return
+		}
+		if !macRe.MatchString(body.MAC) {
+			http.Error(w, "invalid MAC (use aa:bb:cc:dd:ee:ff)", http.StatusBadRequest)
+			return
+		}
+		c, err := store.GetCommunity(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if c == nil {
+			http.Error(w, "unknown community", http.StatusNotFound)
+			return
+		}
+		ip := net.ParseIP(body.IP).To4()
+		_, subnet, _ := net.ParseCIDR(c.Subnet)
+		if ip == nil || !subnet.Contains(ip) {
+			http.Error(w, "IP must be inside the community's subnet "+c.Subnet, http.StatusBadRequest)
+			return
+		}
+		cur, err := store.GetNode(comm, nid)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if cur == nil {
+			http.Error(w, "unknown node", http.StatusNotFound)
+			return
+		}
+		takenIPs, takenMACs, err := store.UsedIPsAndMACs(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if body.IP != cur.IP && takenIPs[body.IP] {
+			http.Error(w, "that IP is already assigned to another node", http.StatusConflict)
+			return
+		}
+		if body.MAC != cur.MAC && takenMACs[body.MAC] {
+			http.Error(w, "that MAC is already assigned to another node", http.StatusConflict)
+			return
+		}
+		if err := store.AdminUpdateNode(comm, nid, body.Name, body.IP, body.MAC, body.Owner); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"id": nid, "name": body.Name, "ip": body.IP, "mac": body.MAC, "owner": body.Owner})
+	}
+}
+
+// buildNodeSettings is the shared shape for both the plain (admin-only, no secret) and encrypted
+// (client-install, real password) exports — see settings/oneq-settings-*.json in the repo for the
+// format desktop/mobile clients already import.
+func buildNodeSettings(r *NodeRecord, comm, nid string, fpm *fedPeerManager, host, password string) (map[string]any, string) {
+	relays := []string{"https://" + host}
+	if fpm != nil {
+		for _, p := range fpm.List() {
+			relays = append(relays, p.URL)
+		}
+	}
+	name := r.Name
+	if name == "" {
+		name = nid[:8]
+	}
+	settings := map[string]any{
+		"relays":        relays,
+		"community":     comm,
+		"user":          r.Owner,
+		"name":          r.Name,
+		"ca_pem":        "",
+		"force_relay":   false,
+		"auto_start":    true,
+		"start_hidden":  false,
+		"accept_routes": true,
+	}
+	if password != "" {
+		settings["password"] = password
+	}
+	return map[string]any{"format": "oneq-settings", "version": 1, "settings": settings}, name
+}
+
+// handleAdminExportNode sets a fresh password on the node's owning account (the admin page never
+// has the real one — only its scrypt hash is stored, see auth.go) and returns the full, ready-to-
+// import settings file, encrypted under a second, export-only passphrase (exportcrypto.Encrypt) so
+// the real account password never leaves the relay in the clear. Decrypt with decrypt-export.
+func handleAdminExportNode(store *Store, fpm *fedPeerManager) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		comm, nid := req.PathValue("comm"), req.PathValue("nid")
+		var body struct {
+			AccountPassword  string `json:"account_password"`
+			ExportPassphrase string `json:"export_passphrase"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if len(body.AccountPassword) < 8 {
+			http.Error(w, "account password must have at least 8 characters", http.StatusBadRequest)
+			return
+		}
+		if len(body.ExportPassphrase) < exportcrypto.MinPassLen {
+			http.Error(w, fmt.Sprintf("export passphrase must have at least %d characters", exportcrypto.MinPassLen), http.StatusBadRequest)
+			return
+		}
+		r, err := store.GetNode(comm, nid)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		if r == nil {
+			http.Error(w, "unknown node", http.StatusNotFound)
+			return
+		}
+		hash, err := hashPassword(body.AccountPassword, 1<<15)
+		if err != nil {
+			http.Error(w, "hashing error", http.StatusInternalServerError)
+			return
+		}
+		if err := store.SetPassword(comm, r.Owner, hash); err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		out, name := buildNodeSettings(r, comm, nid, fpm, req.Host, body.AccountPassword)
+		plaintext, err := json.Marshal(out)
+		if err != nil {
+			http.Error(w, "encode error", http.StatusInternalServerError)
+			return
+		}
+		envelope, err := exportcrypto.Encrypt(body.ExportPassphrase, plaintext)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="oneq-settings-`+name+`.enc.json"`)
+		w.Write(envelope)
 	}
 }
 
@@ -472,7 +649,13 @@ const adminHTML = `<!doctype html>
   td, th { border-bottom: 1px solid #ddd; padding: .4rem; text-align: left; font-size: .9rem; }
   .online { color: #27ae60; } .offline { color: #999; }
   #err { color: #c0392b; margin-top: .5rem; }
-  #overview { display: none; }
+  #overview, #nodeEdit, #nodeExport { display: none; }
+  .view { border: 1px solid #ddd; border-radius: 6px; padding: 1rem; margin-top: 1rem; }
+  .view label { display: block; margin-top: .6rem; font-size: .85rem; color: #555; }
+  .view input[type=text], .view input[type=password] { width: 100%; box-sizing: border-box; margin-top: .2rem; }
+  .route-row { display: flex; gap: .4rem; align-items: center; margin-top: .3rem; }
+  .route-row span { flex: 1; font-size: .85rem; }
+  .err { color: #c0392b; margin-top: .5rem; }
 </style>
 </head>
 <body>
@@ -487,8 +670,49 @@ const adminHTML = `<!doctype html>
   <button onclick="logout()">Log out</button>
   <div id="comms"></div>
 </div>
+
+<div id="nodeEdit" class="view">
+  <h2>Edit node</h2>
+  <div id="editId" style="font-size:.8rem;color:#777"></div>
+  <label>name<input id="editName" type="text"></label>
+  <label>owner (account)<input id="editOwner" type="text"></label>
+  <label>IP<input id="editIP" type="text"></label>
+  <label>MAC<input id="editMAC" type="text"></label>
+  <label><input id="editExit" type="checkbox" style="width:auto;margin-top:0" onchange="toggleExit()"> exit node (default-route gateway)</label>
+  <div style="margin-top:.8rem">
+    <strong>routed networks via this node</strong>
+    <div id="editRoutes"></div>
+    <div class="route-row">
+      <input id="newRouteCIDR" type="text" placeholder="e.g. 192.168.16.0/24" style="flex:2">
+      <input id="newRoutePrio" type="text" placeholder="prio (100)" style="flex:1">
+      <button onclick="addRoute()">add route</button>
+    </div>
+  </div>
+  <div style="margin-top:1rem">
+    <button onclick="saveEdit()">Save</button>
+    <button onclick="closeViews()">Close</button>
+  </div>
+  <div id="editErr" class="err"></div>
+</div>
+
+<div id="nodeExport" class="view">
+  <h2>Export node for client install</h2>
+  <div id="exportId" style="font-size:.8rem;color:#777"></div>
+  <p style="font-size:.85rem;color:#555">Sets a brand new account password for this node and bundles it with its relay/community
+    settings into a file the client can import. The file itself is encrypted with the second passphrase below —
+    decrypt it first with the decrypt-export tool before importing.</p>
+  <label>new account password (min 8 chars)<input id="exportAccountPw" type="password"></label>
+  <label>export passphrase (min 8 chars, only to open the file)<input id="exportPassphrase" type="password"></label>
+  <div style="margin-top:1rem">
+    <button onclick="doExport()">Download encrypted</button>
+    <button onclick="closeViews()">Close</button>
+  </div>
+  <div id="exportErr" class="err"></div>
+</div>
+
 <script>
 let token = null;
+let commCache = {}; // comm name -> last /admin/api/c/{comm} response, for the edit/export views
 async function login() {
   document.getElementById('err').textContent = '';
   const pw = document.getElementById('pw').value;
@@ -502,34 +726,176 @@ async function login() {
   refresh();
 }
 function logout() { token = null; location.reload(); }
+function authHeaders(json) {
+  const h = {Authorization: 'Bearer ' + token};
+  if (json) h['Content-Type'] = 'application/json';
+  return h;
+}
 async function refresh() {
-  const r = await fetch('/admin/api/overview', {headers: {Authorization: 'Bearer ' + token}});
+  closeViews();
+  const r = await fetch('/admin/api/overview', {headers: authHeaders()});
   if (!r.ok) { logout(); return; }
   const d = await r.json();
   const el = document.getElementById('comms');
   el.innerHTML = '';
-  for (const c of d.communities) {
+  for (const c0 of d.communities) {
+    const cr = await fetch('/admin/api/c/' + c0.name, {headers: authHeaders()});
+    const c = cr.ok ? await cr.json() : c0;
+    commCache[c.name] = c;
     const h = document.createElement('h2');
     h.textContent = c.name + ' (' + c.subnet + ')';
     el.appendChild(h);
     const t = document.createElement('table');
-    t.innerHTML = '<tr><th>node</th><th>ip</th><th>mac</th><th>name</th><th>status</th><th></th></tr>';
-    for (const n of c.nodes) {
+    t.innerHTML = '<tr><th>node</th><th>ip</th><th>mac</th><th>name</th><th>owner</th><th>status</th><th></th></tr>';
+    for (const n of c.nodes || []) {
       const tr = document.createElement('tr');
       tr.innerHTML = '<td>' + n.id.slice(0, 8) + '</td><td>' + n.ip + '</td><td>' + n.mac + '</td><td>' +
-        (n.name || '') + '</td><td class="' + (n.online ? 'online">online' : 'offline">offline') + '</td><td></td>';
+        (n.name || '') + '</td><td>' + (n.owner || '') + (n.exit_node ? ' (exit)' : '') + '</td><td class="' +
+        (n.online ? 'online">online' : 'offline">offline') + '</td><td></td>';
+      const actions = tr.lastElementChild;
+      const edit = document.createElement('button');
+      edit.textContent = 'edit';
+      edit.onclick = () => openEdit(c.name, n.id);
+      actions.appendChild(edit);
+      const dl = document.createElement('button');
+      dl.textContent = 'download';
+      dl.onclick = () => openExport(c.name, n.id);
+      actions.appendChild(dl);
       const del = document.createElement('button');
       del.textContent = 'delete';
       del.onclick = () => delNode(c.name, n.id);
-      tr.lastElementChild.appendChild(del);
+      actions.appendChild(del);
       t.appendChild(tr);
     }
     el.appendChild(t);
   }
 }
+function closeViews() {
+  document.getElementById('nodeEdit').style.display = 'none';
+  document.getElementById('nodeExport').style.display = 'none';
+  document.getElementById('overview').style.display = 'block';
+}
 async function delNode(comm, id) {
-  await fetch('/admin/api/c/' + comm + '/nodes/' + id, {method: 'DELETE', headers: {Authorization: 'Bearer ' + token}});
+  await fetch('/admin/api/c/' + comm + '/nodes/' + id, {method: 'DELETE', headers: authHeaders()});
   refresh();
+}
+
+let editing = null; // {comm, id}
+function findNode(comm, id) {
+  const c = commCache[comm];
+  return c && (c.nodes || []).find(n => n.id === id);
+}
+function openEdit(comm, id) {
+  const n = findNode(comm, id);
+  if (!n) return;
+  editing = {comm, id};
+  document.getElementById('overview').style.display = 'none';
+  document.getElementById('nodeExport').style.display = 'none';
+  document.getElementById('nodeEdit').style.display = 'block';
+  document.getElementById('editErr').textContent = '';
+  document.getElementById('editId').textContent = id;
+  document.getElementById('editName').value = n.name || '';
+  document.getElementById('editOwner').value = n.owner || '';
+  document.getElementById('editIP').value = n.ip || '';
+  document.getElementById('editMAC').value = n.mac || '';
+  document.getElementById('editExit').checked = !!n.exit_node;
+  renderRoutes(comm, id);
+}
+function renderRoutes(comm, id) {
+  const c = commCache[comm];
+  const list = document.getElementById('editRoutes');
+  list.innerHTML = '';
+  for (const rt of (c.routes || []).filter(rt => rt.via === id)) {
+    const row = document.createElement('div');
+    row.className = 'route-row';
+    const span = document.createElement('span');
+    span.textContent = rt.cidr + ' (prio ' + rt.prio + ')';
+    row.appendChild(span);
+    const rm = document.createElement('button');
+    rm.textContent = 'remove';
+    rm.onclick = () => delRoute(comm, id, rt.cidr);
+    row.appendChild(rm);
+    list.appendChild(row);
+  }
+}
+async function saveEdit() {
+  const errEl = document.getElementById('editErr');
+  errEl.textContent = '';
+  const body = {
+    name: document.getElementById('editName').value,
+    owner: document.getElementById('editOwner').value,
+    ip: document.getElementById('editIP').value,
+    mac: document.getElementById('editMAC').value,
+  };
+  const r = await fetch('/admin/api/c/' + editing.comm + '/nodes/' + editing.id,
+    {method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body)});
+  if (!r.ok) { errEl.textContent = await r.text(); return; }
+  await refresh();
+}
+async function toggleExit() {
+  const enabled = document.getElementById('editExit').checked;
+  const url = '/admin/api/c/' + editing.comm + '/exit-node/' + editing.id;
+  const r = await fetch(url, {method: enabled ? 'PUT' : 'DELETE', headers: authHeaders()});
+  if (!r.ok) { document.getElementById('editErr').textContent = await r.text(); document.getElementById('editExit').checked = !enabled; return; }
+  const c = commCache[editing.comm];
+  const n = findNode(editing.comm, editing.id);
+  if (n) n.exit_node = enabled;
+}
+async function addRoute() {
+  const errEl = document.getElementById('editErr');
+  errEl.textContent = '';
+  const cidr = document.getElementById('newRouteCIDR').value.trim();
+  const prioStr = document.getElementById('newRoutePrio').value.trim();
+  if (!cidr.includes('/')) { errEl.textContent = 'use a.b.c.d/prefix, e.g. 192.168.16.0/24'; return; }
+  const key = cidr.replace('/', '_');
+  const body = {via: editing.id};
+  if (prioStr !== '') body.prio = parseInt(prioStr, 10);
+  const r = await fetch('/admin/api/c/' + editing.comm + '/routes/' + key,
+    {method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body)});
+  if (!r.ok) { errEl.textContent = await r.text(); return; }
+  document.getElementById('newRouteCIDR').value = '';
+  document.getElementById('newRoutePrio').value = '';
+  await reloadComm(editing.comm);
+  renderRoutes(editing.comm, editing.id);
+}
+async function delRoute(comm, id, cidr) {
+  const key = cidr.replace('/', '_');
+  await fetch('/admin/api/c/' + comm + '/routes/' + key + '?via=' + id, {method: 'DELETE', headers: authHeaders()});
+  await reloadComm(comm);
+  renderRoutes(comm, id);
+}
+async function reloadComm(comm) {
+  const r = await fetch('/admin/api/c/' + comm, {headers: authHeaders()});
+  if (r.ok) commCache[comm] = await r.json();
+}
+
+function openExport(comm, id) {
+  editing = {comm, id};
+  document.getElementById('overview').style.display = 'none';
+  document.getElementById('nodeEdit').style.display = 'none';
+  document.getElementById('nodeExport').style.display = 'block';
+  document.getElementById('exportErr').textContent = '';
+  document.getElementById('exportAccountPw').value = '';
+  document.getElementById('exportPassphrase').value = '';
+  document.getElementById('exportId').textContent = id;
+}
+async function doExport() {
+  const errEl = document.getElementById('exportErr');
+  errEl.textContent = '';
+  const body = {
+    account_password: document.getElementById('exportAccountPw').value,
+    export_passphrase: document.getElementById('exportPassphrase').value,
+  };
+  const r = await fetch('/admin/api/c/' + editing.comm + '/nodes/' + editing.id + '/export',
+    {method: 'POST', headers: authHeaders(true), body: JSON.stringify(body)});
+  if (!r.ok) { errEl.textContent = await r.text(); return; }
+  const blob = await r.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'oneq-settings-' + editing.id.slice(0, 8) + '.enc.json';
+  a.click();
+  URL.revokeObjectURL(url);
 }
 </script>
 </body>

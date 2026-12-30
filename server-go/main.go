@@ -320,6 +320,12 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserEdit(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserDel(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(store)))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminEditNode(store)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/export", requireAdmin(acfg, handleAdminExportNode(store, fpm)))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/routes/{net}", requireAdmin(acfg, asAdminClaims(handlePutRoute(store))))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/routes/{net}", requireAdmin(acfg, asAdminClaims(handleDelRoute(store))))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/exit-node/{nid}", requireAdmin(acfg, asAdminClaims(handlePutExitNode(store))))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/exit-node/{nid}", requireAdmin(acfg, asAdminClaims(handleDelExitNode(store))))
 		if fpm != nil {
 			mux.HandleFunc("POST /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerAdd(fpm)))
 			mux.HandleFunc("DELETE /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerDel(fpm)))

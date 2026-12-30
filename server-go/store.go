@@ -403,6 +403,15 @@ func (s *Store) UpsertNode(comm, id string, r *NodeRecord) error {
 	return err
 }
 
+// AdminUpdateNode is the operator's own write path, separate from UpsertNode (the node's own
+// self-registration, which never moves ip/mac/owner once allocated — see UpsertNode's ON CONFLICT
+// clause above). Only the admin page calls this; it touches exactly the 4 columns it names.
+func (s *Store) AdminUpdateNode(comm, id, name, ip, mac, owner string) error {
+	_, err := s.db.Exec("UPDATE nodes SET name = ?, ip = ?, mac = ?, owner = ? WHERE comm = ? AND id = ?",
+		name, ip, mac, owner, comm, id)
+	return err
+}
+
 func joinEndpoints(eps []string) string { return strings.Join(eps, ",") }
 func splitEndpoints(s string) []string {
 	if s == "" {
