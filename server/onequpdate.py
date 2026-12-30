@@ -38,7 +38,7 @@ MAX_REDIRECTS = 5
 CONNECT_TIMEOUT, READ_TIMEOUT = 10, 30
 MAX_API, MAX_SUMS, MAX_DOWNLOAD = 1 << 20, 64 << 10, 200 << 20
 # Canonical project version for the Python components (relay + node both import this module).
-VERSION = "0.0.3"
+VERSION = "0.0.4"
 CACHE_TTL, MANUAL_MIN_INTERVAL, AUTO_INTERVAL = 6 * 3600, 60, 24 * 3600
 ASSET_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
