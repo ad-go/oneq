@@ -88,6 +88,8 @@ func main() {
 	var routableNets stringSliceFlag
 	flag.Var(&routableNets, "routable-net", "a network this node could route (CIDR), told to relays before login; repeat for more than one (relay mode)")
 
+	manageNAT := flag.Bool("manage-nat", false, "apply real Linux iptables NAT/forwarding for this node's own exit-node/routed-network duties as the admin page's control push or the registry says they should be (relay mode, Linux only; see node/nat_linux.go). Off by default: a host already running its own gateway setup (e.g. the project's manual oneq-gateway script) should not have a second, independent ruleset appear just from upgrading the binary — this has to be turned on deliberately per host.")
+
 	natcheck := flag.String("natcheck", "", "host:port of a relay's STUN service (its -stun-port): measure this machine's NAT and exit, without joining anything")
 	natcheckAltPort := flag.Int("natcheck-alt-port", 0, "the relay's alt STUN port (default: the -natcheck port + 1)")
 	natcheckChangePort := flag.Int("natcheck-change-port", 0, "the relay's change STUN port (default: the -natcheck port + 2)")
@@ -113,8 +115,16 @@ func main() {
 
 	switch {
 	case *relayURL != "":
-		runRelayMode(me, splitRelayURLs(*relayURL), *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR, *relayCAFile,
-			*deviceName, *serial, *exitCapable, routableNets)
+		urls := splitRelayURLs(*relayURL)
+		overridePath := *keyFile + ".relay-override.json"
+		if ov, err := loadRelayOverride(overridePath); err != nil {
+			log.Printf("relay override file %s: %v (ignoring, using -relay-url)", overridePath, err)
+		} else if ov != nil {
+			log.Printf("using relay list from %s instead of -relay-url (set by a past control-channel push): %v", overridePath, ov)
+			urls = ov
+		}
+		runRelayMode(me, urls, *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR, *relayCAFile,
+			*deviceName, *serial, *exitCapable, routableNets, *manageNAT, overridePath)
 	case *peerAddr != "" && *peerPubFile != "":
 		runDirectMode(me, *peerAddr, *peerPubFile, *listen, *ifname, *tunCIDR, *initiate)
 	default:
@@ -180,7 +190,7 @@ func runDirectMode(me *Identity, peerAddr, peerPubFile, listen, ifname, tunCIDR 
 // --- via-relay mode: discovers and meshes with every other community member (mesh.go). ---
 
 func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFile, peerNodeID, name, ifname, tunCIDR, relayCAFile string,
-	deviceName, serial string, exitCapable bool, routableNets []string) {
+	deviceName, serial string, exitCapable bool, routableNets []string, manageNAT bool, relayOverridePath string) {
 	if user == "" || passwordFile == "" {
 		log.Fatal("relay mode needs -user and -password-file")
 	}
@@ -230,6 +240,7 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 	if tunCIDR == "" {
 		tunCIDR = reg.IP + "/24" // TODO: use the community's real prefix, not a hardcoded /24 — see README.md
 	}
+	go runControlChannel(rc, me, community, myIDHex, user, strings.TrimSpace(string(pwBytes)), tlsCfg, manageNAT, relayOverridePath, ifname, tunCIDR)
 	mtu := reg.MTU
 	if mtu == 0 {
 		mtu = 1220 // a relay too old to report "mtu" in its registration response; meshdb's own default

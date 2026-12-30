@@ -249,6 +249,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	reg := newRegistry()
 	guard := newLoginGuard()
 	rl := newHTTPRateLimiter()
+	hub := newControlHub()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/login", rateLimited(rl, handleLogin(auth, guard)))
 	mux.HandleFunc("GET /v1/health", handleHealth(*origin, len(fedPeers), fl, stunCfg))
@@ -257,6 +258,10 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg, *origin))))
 	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(store))))
 	mux.HandleFunc("POST /v1/c/{comm}/nodes/{nid}/challenge", rateLimited(rl, requireAuth(auth, handleChallenge(popSecret))))
+	// control.go: live push channel to one connected node, PoP-authenticated on top of requireAuth
+	// (see control.go's header) — not rate-limited, same reasoning as /v1/relay below (a long-lived
+	// WebSocket upgrade, not a request rate limiting is meant to bound).
+	mux.HandleFunc("GET /v1/c/{comm}/n/{nid}/control", requireAuth(auth, handleNodeControl(hub, popSecret)))
 	// Pre-login enrollment (nodes.go's handleAnnounce header): a node that has never logged in
 	// proves possession of its own key and nothing else, so unlike every other /v1 route below,
 	// these two are deliberately not behind requireAuth/requireCommAdmin — only rate-limited.
@@ -328,6 +333,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("PUT /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminEditNode(store)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/export", requireAdmin(acfg, handleAdminExportNode(store, fpm)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/approve", requireAdmin(acfg, handleAdminApprovePending(store)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/push-config", requireAdmin(acfg, handleAdminPushConfig(store, hub)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/routes/{net}", requireAdmin(acfg, asAdminClaims(handlePutRoute(store))))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/routes/{net}", requireAdmin(acfg, asAdminClaims(handleDelRoute(store))))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/exit-node/{nid}", requireAdmin(acfg, asAdminClaims(handlePutExitNode(store))))

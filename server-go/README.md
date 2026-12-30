@@ -47,6 +47,7 @@ to the real Python function and vice versa. See each file's header comment and i
 | `tls.go` | `pqtls.py`'s `client_context`/`server_context` + `pq_openssl.cnf` (TLS 1.3 only, X25519MLKEM768 only, no fallback) | **cross-language**: the real `pqtls.client_context()` (PQ-only OpenSSL config, no other group to fall back to) completes a handshake against this relay's `-tls-cert`/`-tls-key` HTTPS listener; the Go node's full login/register/WebSocket-connect flow (`node/tls.go`'s matching client config) completes the same way against it, cert-verified against a CA via `-relay-cafile` |
 | `secrets.go` | `oneqrelay.py`'s `load_secret`/`load_admin_password`, `oneqtotp.TotpStore`'s JSON format | live: a real base64 secret file accepted; wrong mode (644) and a too-short secret both rejected with the same messages `oneqrelay.py` gives |
 | `nodes.go`'s `handleAnnounce`/`POST /v1/c/{comm}/announce[/{nid}/challenge]`, `node/announce.go` | not present in `oneqrelay.py`/`oneqnode.py` — new in this Go prototype (2026-12-30) | live, real process to real process (`node/announce_integration_test.go`: builds and runs the real relay binary, a real `node` process announces against it over HTTP, full PoP round trip included) and against the real localhost admin page in a browser (Pending section, approve/reject, exit/route hints) |
+| `control.go`/`node/control.go`, `GET /v1/c/{comm}/n/{nid}/control`, admin `POST .../nodes/{nid}/push-config` | not present in `oneqrelay.py`/`oneqnode.py` — new in this Go prototype (2026-12-30) | live, real process to real process (`node/control_integration_test.go`: real relay binary, a real node dials the control WebSocket with a real PoP proof — a garbage proof rejected with 400, a real one accepted — then the real admin HTTP endpoint pushes `{device_name, exit_node}` and the node's socket is read back to confirm it arrived) plus a manual pass in a browser (the node edit view's new "Push config now" form: not-connected and bad-relay-urls cases) |
 
 `store.go` fixed a real bug along the way: before persistence, the federation secret was random
 per process, so **every restart silently broke every federation link and invalidated every live
@@ -86,6 +87,17 @@ continuing to register correctly under these new checks (see `node/README.md`).
   `-routable-net` (repeatable) let the operator tell it what to report, since the node does not
   probe its own routing table or reachability. Not ported to the Python node/relay or the Rust
   client.
+- Live remote configuration (2026-12-30, see the table above): the admin page can push a
+  device-name/serial override, a nudge to re-apply exit-node/routes NAT, or a new relay list to one
+  currently-connected node. Fire-and-forget only — a node that isn't connected right now just
+  doesn't get it, there's no queue or retry. **Not supported at all**: changing a node's community
+  (its account is scoped to one community; moving it needs a new account provisioned first, not
+  just a new URL). **Not deployed anywhere real** — built and tested against a local throwaway
+  relay only, never pushed to x/y/z/m/n/o/dock3/dev. The real Linux NAT enactment
+  (`node/nat_linux.go`) is further gated behind a new `-manage-nat` flag, default off, specifically
+  so that upgrading a node's binary alone never changes a running host's behavior — see that file's
+  header and the version.go changelog entry for why, given m and dev already run their own manual
+  `oneq-gateway` NAT script in production.
 - Update-checking UI (and the update-check feature itself — GitHub release polling, SHA-256
   download verification — isn't ported to Go at all; see `CLAUDE.md` for where that lives in Python/
   Rust/Flutter).

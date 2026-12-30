@@ -839,6 +839,21 @@ const adminHTML = `<!doctype html>
     <button onclick="closeViews()">Close</button>
   </div>
   <div id="editErr" class="err"></div>
+
+  <div style="margin-top:1.5rem;border-top:1px solid #ddd;padding-top:.8rem">
+    <strong>Push config now</strong>
+    <p class="hint" style="display:block">Sent live to this node's current process if it's connected right now &mdash; not
+      saved here, and not retried if it isn't connected. Leave a field blank to not touch it.</p>
+    <label>device name override<input id="pushDeviceName" type="text"></label>
+    <label>serial override<input id="pushSerial" type="text"></label>
+    <label><input id="pushExitNode" type="checkbox" style="width:auto;margin-top:0"> apply exit-node NAT now (needs -manage-nat on that host)</label>
+    <label>relay URLs, one per line &mdash; <span style="color:#a33">changing this can strand the node</span>, leave empty to not change
+      <textarea id="pushRelayURLs" rows="2" style="width:100%"></textarea></label>
+    <div style="margin-top:.5rem">
+      <button onclick="pushConfigNow()">push now</button>
+    </div>
+    <div id="pushConfigResult" class="hint" style="display:none"></div>
+  </div>
 </div>
 
 <div id="nodeExport" class="view">
@@ -1156,6 +1171,13 @@ function openEdit(comm, id) {
   renderExitHint(n);
   renderRoutes(comm, id);
   renderRoutesHint(comm, n);
+  document.getElementById('pushDeviceName').value = '';
+  document.getElementById('pushSerial').value = '';
+  document.getElementById('pushExitNode').checked = false;
+  document.getElementById('pushRelayURLs').value = '';
+  const pr = document.getElementById('pushConfigResult');
+  pr.textContent = '';
+  pr.style.display = 'none';
 }
 // renderExitHint/renderRoutesHint surface nodes.go's handleAnnounce self-report (device_name,
 // exit_capable, routable_nets — never logged in, proved only by key possession) next to the
@@ -1218,6 +1240,25 @@ async function saveEdit() {
     {method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body)});
   if (!r.ok) { errEl.textContent = await r.text(); return; }
   await refresh();
+}
+async function pushConfigNow() {
+  const resEl = document.getElementById('pushConfigResult');
+  resEl.style.display = 'block';
+  resEl.textContent = 'sending...';
+  const body = {};
+  const dn = document.getElementById('pushDeviceName').value.trim();
+  const sn = document.getElementById('pushSerial').value.trim();
+  if (dn !== '') body.device_name = dn;
+  if (sn !== '') body.serial = sn;
+  if (document.getElementById('pushExitNode').checked) body.exit_node = true;
+  const urlsRaw = document.getElementById('pushRelayURLs').value.trim();
+  if (urlsRaw !== '') body.relay_urls = urlsRaw.split('\n').map(s => s.trim()).filter(s => s !== '');
+  if (Object.keys(body).length === 0) { resEl.textContent = 'nothing to push — fill in at least one field'; return; }
+  const r = await fetch('/admin/api/c/' + editing.comm + '/nodes/' + editing.id + '/push-config',
+    {method: 'POST', headers: authHeaders(true), body: JSON.stringify(body)});
+  if (!r.ok) { resEl.textContent = 'error: ' + await r.text(); return; }
+  const d = await r.json();
+  resEl.textContent = d.sent ? 'sent — delivered to the node\'s live connection' : 'not sent: this node has no live control connection right now';
 }
 async function toggleExit() {
   const enabled = document.getElementById('editExit').checked;

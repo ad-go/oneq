@@ -24,4 +24,20 @@ package main
 // (owner must exist and have quota left to change to; an account that still owns nodes can't be
 // deleted). The pending-approve row also gained an editable, pre-sanitized name field — the raw
 // self-reported device name often has spaces nameRe rejects, which silently blocked approval.
-const Version = "0.6.0"
+// 0.7.0 (2026-12-30): a live, best-effort push channel from the admin page to one connected node
+// (control.go/node/control.go) — PoP-authenticated on top of the usual bearer token (reuses the
+// same challenge/proof the announce feature already has), fire-and-forget (nothing is queued for a
+// disconnected node). Carries a device-name/serial override, a nudge to re-apply exit-node/routes
+// NAT right now, and a relay_urls change. The relay_urls path never hot-swaps the running
+// relayClient (several goroutines already share it with no locking of their own — a pre-existing
+// gap, not one this adds); it test-logs-in with the new list first, and only on success persists
+// an override file and exits non-zero so the service manager restarts the process onto the new
+// config — matching relayclient.go's own documented choice to leave a WebSocket drop to a restart
+// rather than an in-place mux hot-swap. Community reassignment is NOT supported this way: a
+// node's account is scoped to one community, so moving it needs a new account, not just a new URL.
+// Real Linux NAT/forwarding enactment (node/nat_linux.go: one MASQUERADE rule for the mesh subnet
+// plus FORWARD accepts, idempotent and tagged "oneq-managed") is implemented but gated behind a
+// new -manage-nat flag, default OFF — upgrading the node binary alone changes nothing; an operator
+// has to opt a host in deliberately, so it doesn't appear as a second ruleset next to the existing
+// manual oneq-gateway script already running on m and dev without that being a real decision.
+const Version = "0.7.0"
