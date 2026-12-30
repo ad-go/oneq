@@ -479,7 +479,6 @@ const adminHTML = `<!doctype html>
 <h1>oneq relay admin — Go prototype</h1>
 <div id="login">
   <input id="pw" type="password" placeholder="admin password">
-  <input id="totp" placeholder="TOTP code (if enabled)" style="width:8em">
   <button onclick="login()">Log in</button>
   <div id="err"></div>
 </div>
@@ -493,9 +492,8 @@ let token = null;
 async function login() {
   document.getElementById('err').textContent = '';
   const pw = document.getElementById('pw').value;
-  const totp = document.getElementById('totp').value;
   const r = await fetch('/admin/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({password: pw, totp: totp})});
+    body: JSON.stringify({password: pw})});
   if (!r.ok) { document.getElementById('err').textContent = await r.text(); return; }
   const d = await r.json();
   token = d.token;
