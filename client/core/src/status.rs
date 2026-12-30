@@ -51,6 +51,9 @@ pub struct Snapshot {
     pub routes: Vec<RouteInfo>,
     /// every accepted routed network ("192.168.16.0/24"), also those whose gateway is not known yet: Android adds them to the VPN interface
     pub route_nets: Vec<String>,
+    /// every network the community announces, whether or not `accept_routes` is on — for display, so the
+    /// user can see what is available (and toggle `accept_routes`) before any of it is actually installed
+    pub announced_routes: Vec<RouteInfo>,
     pub tx_bytes: u64,
     pub rx_bytes: u64,
     pub log: Vec<String>,

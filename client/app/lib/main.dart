@@ -302,14 +302,35 @@ class _HomePageState extends State<HomePage> {
                 isThreeLine: true,
               ),
             ),
-            const SizedBox(height: 8),
-            Text('Members', style: Theme.of(context).textTheme.titleMedium),
-            if (s.peers.any((p) => p.exitNode))
+            if (s.peers.any((p) => p.exitNode)) ...[
+              const SizedBox(height: 8),
+              Text('Exit nodes', style: Theme.of(context).textTheme.titleMedium),
               _ExitNodeSelector(
                 peers: s.peers,
                 selected: c.settings.exitNode,
                 onChanged: (v) { setState(() { c.settings.exitNode = v; c.exitAutoSelected = false; }); c.save(); },
               ),
+            ],
+            if (s.announcedRoutes.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('Remote LAN', style: Theme.of(context).textTheme.titleMedium),
+              Card(
+                margin: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  for (final r in s.announcedRoutes)
+                    CheckboxListTile(
+                      dense: true,
+                      value: c.settings.acceptRoutes,
+                      onChanged: (v) { setState(() => c.settings.acceptRoutes = v ?? false); c.save(); },
+                      title: Text(r.net),
+                      subtitle: Text('via ${r.gateway.isNotEmpty ? r.gateway : r.via}'),
+                      controlAffinity: ListTileControlAffinity.leading,
+                    ),
+                ]),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Text('Members', style: Theme.of(context).textTheme.titleMedium),
             for (final p in s.peers)
               ListTile(
                 dense: true,

@@ -63,12 +63,24 @@ class DownloadResult {
         error = '${j['error'] ?? 'unknown error'}';
 }
 
+/// A network routed through a gateway member of the community.
+class RouteInfo {
+  final String net, via, gateway;
+  final List<String> backups;
+  RouteInfo(Map<String, dynamic> j)
+      : net = j['net'] ?? '',
+        via = j['via'] ?? '',
+        gateway = j['gateway'] ?? '',
+        backups = [for (final b in (j['backups'] ?? const [])) b.toString()];
+}
+
 class Snapshot {
   final String state, message, ip, community, relayUrl, natType, natPublic;
   final bool? natInbound;
   final int prefix, mtu, txBytes, rxBytes;
   final bool relayConnected;
   final List<Peer> peers;
+  final List<RouteInfo> routes, announcedRoutes;
   final List<String> log;
   final UpdateInfo? update;
   Snapshot(Map<String, dynamic> j)
@@ -86,6 +98,8 @@ class Snapshot {
         rxBytes = j['rx_bytes'] ?? 0,
         relayConnected = j['relay_connected'] ?? false,
         peers = [for (final p in (j['peers'] ?? const [])) Peer(p)],
+        routes = [for (final r in (j['routes'] ?? const [])) RouteInfo(r)],
+        announcedRoutes = [for (final r in (j['announced_routes'] ?? const [])) RouteInfo(r)],
         log = [for (final l in (j['log'] ?? const [])) l.toString()],
         update = j['update'] is Map<String, dynamic> ? UpdateInfo(j['update']) : null;
 }

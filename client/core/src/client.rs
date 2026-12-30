@@ -488,16 +488,17 @@ async fn registry_loop(
                             s.message.clear();
                         }
                     });
-                    // networks behind a gateway member: used only when the user asked for it (accept_routes)
-                    let mut accepted: Vec<Route> = if cfg.accept_routes { routes.clone() } else { Vec::new() };
-                    // Loop prevention: (1) skip routes for which this node is the declared gateway — routing
-                    // through the TUN to ourselves would loop; (2) skip routes whose subnet already contains
-                    // one of this node's local (non-mesh) interface IPs — the OS already reaches that network
-                    // directly and overriding it would drop local traffic into the mesh.
-                    if !accepted.is_empty() {
+                    // Loop prevention, applied to every announced route regardless of accept_routes (so the
+                    // display list below is accurate even while routes are off): (1) skip routes for which
+                    // this node is the declared gateway — routing through the TUN to ourselves would loop;
+                    // (2) skip routes whose subnet already contains one of this node's local (non-mesh)
+                    // interface IPs — the OS already reaches that network directly and overriding it would
+                    // drop local traffic into the mesh.
+                    let mut usable: Vec<Route> = routes.clone();
+                    if !usable.is_empty() {
                         let own_id = id.node_id();
                         let local_nets = crate::routes_os::local_interface_nets();
-                        accepted.retain(|r| {
+                        usable.retain(|r| {
                             if r.via == own_id {
                                 let key = format!("gw:{}", r.cidr());
                                 if skipped_noted.insert(key) {
@@ -517,6 +518,9 @@ async fn registry_loop(
                             true
                         });
                     }
+                    let announced = route_infos(&usable, &m);
+                    // networks behind a gateway member: actually used (installed on the OS) only when the user asked for it (accept_routes)
+                    let mut accepted: Vec<Route> = if cfg.accept_routes { usable.clone() } else { Vec::new() };
                     // exit node: inject two /1 routes that together cover 0.0.0.0/0 without masking the mesh /8
                     if let Some(exit_name) = &cfg.exit_node {
                         let picked = pick_exit_node(&m, exit_name);
@@ -588,6 +592,7 @@ async fn registry_loop(
                     status.update(|s| {
                         s.routes = shown;
                         s.route_nets = nets;
+                        s.announced_routes = announced;
                     });
                     if !cfg.accept_routes && !routes.is_empty() && !routes_noted {
                         routes_noted = true;
