@@ -75,7 +75,7 @@ class RouteInfo {
 }
 
 class Snapshot {
-  final String state, message, ip, community, relayUrl, natType, natPublic;
+  final String state, message, ip, community, relayUrl, natType, natPublic, natVia;
   final bool? natInbound;
   final int prefix, mtu, txBytes, rxBytes;
   final bool relayConnected;
@@ -90,6 +90,7 @@ class Snapshot {
         community = j['community'] ?? '',
         natType = j['nat_type'] ?? '',
         natPublic = j['nat_public'] ?? '',
+        natVia = j['nat_via'] ?? '',
         natInbound = j['nat_inbound'],
         relayUrl = j['relay_url'] ?? '',
         prefix = j['prefix'] ?? 0,

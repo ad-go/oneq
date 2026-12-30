@@ -181,6 +181,24 @@ class _ExitNodeSelector extends StatelessWidget {
   }
 }
 
+/// How a direct path to peers is obtained, given the measured NAT (see nat.rs): a router port mapping, plain UDP
+/// hole punching, or neither (NAT type unknown, or it blocks inbound UDP entirely so only the relay path is used).
+String natMethod(Snapshot s) {
+  if (s.natVia.isNotEmpty) return 'opened by the router (${s.natVia})';
+  switch (s.natType) {
+    case 'open':
+      return 'already open, no punching needed';
+    case 'blocked':
+      return 'blocked, relay only';
+    case 'cone':
+    case 'port-restricted':
+    case 'symmetric':
+      return 'UDP hole punching';
+    default:
+      return '';
+  }
+}
+
 String fmtBytes(int b) {
   const u = ['B', 'KB', 'MB', 'GB'];
   var v = b.toDouble(), i = 0;
@@ -324,6 +342,7 @@ class _HomePageState extends State<HomePage> {
                       title: Text('NAT: ${s.natType}'),
                       subtitle: Text([
                         if (s.natPublic.isNotEmpty) 'public ${s.natPublic}',
+                        if (natMethod(s).isNotEmpty) natMethod(s),
                         if (s.natInbound != null) (s.natInbound! ? 'inbound reachable' : 'inbound not reachable'),
                       ].join('  ·  ')),
                     ),

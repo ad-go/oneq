@@ -808,6 +808,7 @@ async fn nat_task(
                 status.update(|s| {
                     s.nat_type = n.kind.clone();
                     s.nat_public = n.mapped.map(|m| m.to_string()).unwrap_or_default();
+                    s.nat_via = n.via.clone().unwrap_or_default();
                 });
             };
             // publish what was measured now; the router probing below takes seconds

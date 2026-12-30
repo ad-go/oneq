@@ -37,6 +37,9 @@ pub struct Snapshot {
     pub nat_type: String,
     pub nat_public: String,
     pub nat_inbound: Option<bool>,
+    /// the router's port-mapping protocol that opened `nat_public`, when one did: "pcp", "natpmp" or "upnp" (empty: no router mapping involved,
+    /// the NAT is naturally open or the path to peers is plain UDP hole punching instead)
+    pub nat_via: String,
     /// "idle", "connecting", "connected", "error", "stopped"
     pub state: String,
     pub message: String,
