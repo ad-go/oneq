@@ -63,7 +63,7 @@ server/oneqnode.py run --key node.key --relay https://r1.example.org:8443 --rela
 Federația poate **delega noduri obișnuite să facă relay** pentru ceilalți membri, fără să le dea vreun secret. Nodul se oferă (`relay_offer = yes` în `node.conf`, `--relay-offer`),
 administratorul îl delegă (pagina de admin: butonul „Delegate…” pe nod, sau `oneqrelay admin relay-grant COMUNITATE NODE [--max-kbps N] [--days D] [--force]`), iar nodurile care nu se
 pot atinge direct își trimit pachetele (criptate cap-la-cap) prin el, pe UDP, înainte de a recurge la relay-ul WebSocket al `oneqrelay`. Condiții: nodul trebuie să fie accesibil din
-exterior (NAT `open` sau `cone`, măsurat de STUN), iar toate relay-urile federației să cunoască delegările. Revocarea: `relay-revoke` sau „Withdraw”. Detalii: ARCHITECTURE.md.
+exterior (NAT `open` sau `cone`, măsurat de STUN), iar toate relay-urile federației să cunoască delegările. Revocarea: `relay-revoke` sau „Withdraw”.
 
 ## Rute printr-un nod gateway
 
@@ -73,7 +73,7 @@ O rețea privată din spatele unui membru (de ex. `192.168.16.0/24`) poate fi f�
     oneqrelay admin route-del COMUNITATE 192.168.16.0/24 [NOD]                 # un gateway, sau toate
 
 Aceeași rețea poate avea până la 4 gateway-uri (redundanță): clientul folosește cel cu prioritatea cea mai bună dintre cele care răspund și trece la următorul când acela tace, fără să revină singur.
-Gatewayul este un nod obișnuit cu `ip_forward` și NAT (`deploy/oneq-gateway`, `deploy/oneq-gateway.service`: doar rețeaua anunțată iese din rețeaua oneq). Clienții Rust primesc rutele cu `--accept-routes`
+Gatewayul este un nod obișnuit cu `ip_forward` și NAT (`deploy/oneq-gateway`, `deploy/oneq-gateway.service`: doar rețeaua anunțată iese din rețeaua oneq; `ONEQ_GATEWAY_NET=0.0.0.0/0` îl trece în modul exit-node, fără nicio restricție de destinație). Clienții Rust primesc rutele cu `--accept-routes`
 (`accept_routes` în configurația serviciului, implicit oprit) și acceptă doar rețele private din afara rețelei oneq. Detalii: ARCHITECTURE.md, `client/README.md`.
 
 ## Relay pe Windows și macOS

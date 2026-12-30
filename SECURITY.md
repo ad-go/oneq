@@ -18,7 +18,7 @@ There is no bug bounty and no guaranteed response time.
 In scope: the wire protocol `tunmesh-pq/v2` (`meshproto.py`, `oneqtunel.py`, `client/core/src/wire.rs`), the registry and relay (`oneqrelay`, `meshdb`,
 `oneqadmin`, `oneqtotp`), the nodes (`oneqnode`, the Rust client), the packaging scripts and the browser extension.
 
-Limits that are documented are not vulnerabilities by themselves: see "Limite cunoscute" in `ARCHITECTURE.md`.
+Limits that are documented are not vulnerabilities by themselves: see "Model de încredere și limite cunoscute" in `ARCHITECTURE.md`.
 
 ## Supported versions
 
