@@ -92,6 +92,14 @@ pub fn set_relays(path: &Path, relays: Vec<String>) -> Result<()> {
     std::fs::write(path, serde_json::to_string_pretty(&c)?).with_context(|| format!("write {}", path.display()))
 }
 
+/// Changes the exit node and whether routed LANs are used in an installed service; the rest of its settings stays.
+pub fn set_routing(path: &Path, accept_routes: bool, exit_node: Option<String>) -> Result<()> {
+    let mut c = ServiceConfig::load(path)?;
+    c.accept_routes = accept_routes;
+    c.exit_node = exit_node.filter(|n| !n.is_empty());
+    std::fs::write(path, serde_json::to_string_pretty(&c)?).with_context(|| format!("write {}", path.display()))
+}
+
 impl ServiceConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let txt = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
@@ -389,6 +397,10 @@ mod tests {
         let p = std::env::temp_dir().join(format!("oneq-svc-relays-{}.json", std::process::id()));
         std::fs::write(&p, r#"{"relays":["https://a","https://b"],"community":"c","user":"u","password_file":"pw","key_file":"k","accept_routes":true}"#).unwrap();
         set_relays(&p, vec!["https://b".into(), "https://a".into()]).unwrap();
+        set_routing(&p, true, Some("gw".into())).unwrap();
+        assert_eq!(ServiceConfig::load(&p).unwrap().exit_node.as_deref(), Some("gw"));
+        set_routing(&p, true, None).unwrap();
+        assert_eq!(ServiceConfig::load(&p).unwrap().exit_node, None);
         let c = ServiceConfig::load(&p).unwrap();
         assert_eq!((c.relays, c.accept_routes, c.user), (vec!["https://b".to_string(), "https://a".to_string()], true, "u".to_string()));
         assert!(set_relays(&p, vec![]).is_err() && set_relays(&p, vec!["http://a".into()]).is_err());

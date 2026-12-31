@@ -92,10 +92,10 @@ class OneqController extends ChangeNotifier {
   String? error;
   Snapshot? snap;
   Timer? _timer;
-  /// true while the exit node was auto-selected (not explicitly chosen by the user)
-  bool exitAutoSelected = false;
-  /// true after the first auto-select attempt this session; prevents re-selection after user clears it
-  bool _exitAutoOnce = false;
+  /// true once an exit node (or none) has been chosen, by the user or automatically: no more auto-selection
+  bool exitChosen = false;
+  /// exit node and routed LANs as the running node has them
+  (String, bool)? _applied;
 
   bool get connected => active && snap?.state == 'connected';
 
@@ -156,6 +156,8 @@ class OneqController extends ChangeNotifier {
         ..autoStart = p.getBool('autostart') ?? false
         ..updateCheck = p.getBool('updatecheck') ?? true
         ..socksEnabled = p.getBool('socks') ?? false;
+      exitChosen = p.getBool('exitchosen') ?? false;
+      _applied = (settings.exitNode, settings.acceptRoutes);
     } catch (_) {}
     if (settings.socksEnabled) await loadSocksPassword();
     notifyListeners();
@@ -196,12 +198,39 @@ class OneqController extends ChangeNotifier {
       await p.setBool('force', settings.forceRelay);
       await p.setBool('routes', settings.acceptRoutes);
       await p.setString('exitnode', settings.exitNode);
+      await p.setBool('exitchosen', exitChosen);
       await p.setBool('hidden', settings.startHidden);
       await p.setBool('autostart', settings.autoStart);
       await p.setBool('updatecheck', settings.updateCheck);
       await p.setBool('socks', settings.socksEnabled);
     } catch (_) {}
     notifyListeners();
+    await _applyRouting();
+  }
+
+  /// A running node only knows the settings it was started with: hand it a changed exit node or routed-LAN choice.
+  Future<void> _applyRouting() async {
+    final wanted = (settings.exitNode, settings.acceptRoutes);
+    if (!active || wanted == _applied) return;
+    final before = _applied;
+    _applied = wanted;
+    try {
+      if (Platform.isAndroid) {
+        await vpn.invokeMethod('routing', {'exit_node': wanted.$1, 'accept_routes': wanted.$2});
+      } else {
+        await DesktopService.setRouting(wanted.$2, wanted.$1);
+      }
+      _startedAt = DateTime.now();
+    } catch (e) {
+      // not applied (for example the elevation prompt was refused): show what is really running
+      _applied = before;
+      if (before != null) {
+        settings.exitNode = before.$1;
+        settings.acceptRoutes = before.$2;
+      }
+      error = e.toString();
+      notifyListeners();
+    }
   }
 
   /// tests only: where the node key lives
@@ -254,6 +283,7 @@ class OneqController extends ChangeNotifier {
         await DesktopService.install(s, password, await keyFile());
       }
       _startedAt = DateTime.now();
+      _applied = (s.exitNode, s.acceptRoutes);
       active = true;
       _watch();
       await poll();
@@ -309,6 +339,8 @@ class OneqController extends ChangeNotifier {
         final st = await vpn.invokeMethod<Map>('state');
         if (st?['running'] == true) {
           active = true;
+          _applied = null; // it may have been started with other settings (at boot, or before an update)
+          await _applyRouting();
           _watch();
           await poll();
         }
@@ -354,22 +386,13 @@ class OneqController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Picks the fastest (lowest RTT) exit-node peer that is online and has a session.
-  /// Runs after every poll; does nothing if the user explicitly chose or cleared the exit node.
+  /// Once, when no choice was ever made: the fastest exit node (direct session first, then lowest RTT). Android only,
+  /// where it can be applied without an elevation prompt.
   void _autoSelectExit(Snapshot st) {
-    if (_exitAutoOnce && !exitAutoSelected) return; // user cleared or set manually, don't re-auto
-    if (!exitAutoSelected && settings.exitNode.isNotEmpty) return; // user picked a specific node
+    if (!Platform.isAndroid || exitChosen || settings.exitNode.isNotEmpty) return;
     final exits = st.peers.where((p) => p.exitNode && p.online && p.session).toList();
-    _exitAutoOnce = true;
-    if (exits.isEmpty) {
-      if (exitAutoSelected) {
-        settings.exitNode = '';
-        exitAutoSelected = false;
-      }
-      return;
-    }
+    if (exits.isEmpty) return;
     exits.sort((a, b) {
-      // prefer direct session over relay; within same path type, lower RTT first
       if (a.path != b.path) return a.path == 'direct' ? -1 : 1;
       final ra = a.rtt, rb = b.rtt;
       if (ra == null && rb == null) return 0;
@@ -377,11 +400,9 @@ class OneqController extends ChangeNotifier {
       if (rb == null) return -1;
       return ra.compareTo(rb);
     });
-    final best = exits.first.name;
-    if (settings.exitNode != best) {
-      settings.exitNode = best;
-      exitAutoSelected = true;
-    }
+    exitChosen = true;
+    settings.exitNode = exits.first.name;
+    unawaited(save());
   }
 
   // ------------------------------------------------------------------ updates (never blocks connect/disconnect)
@@ -463,8 +484,6 @@ class OneqController extends ChangeNotifier {
       }
       active = false;
       snap = null;
-      exitAutoSelected = false;
-      _exitAutoOnce = false;
     } catch (e) {
       error = e.toString();
     } finally {

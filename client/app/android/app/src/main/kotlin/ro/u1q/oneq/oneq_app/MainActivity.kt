@@ -48,6 +48,14 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(null)
                 }
+                "routing" -> {
+                    startService(
+                        Intent(this, OneqVpnService::class.java).setAction(OneqVpnService.ACTION_ROUTING)
+                            .putExtra("exit_node", call.argument<String>("exit_node") ?: "")
+                            .putExtra("accept_routes", call.argument<Boolean>("accept_routes") == true)
+                    )
+                    result.success(null)
+                }
                 "stop" -> {
                     startService(Intent(this, OneqVpnService::class.java).setAction(OneqVpnService.ACTION_STOP))
                     result.success(null)

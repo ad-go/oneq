@@ -424,6 +424,7 @@ impl ClockSync {
 /// Where the relay may probe: only the caller's own address is tested server side; this is for completeness of the API.
 pub fn guess_local_ip(towards: IpAddr) -> Option<IpAddr> {
     let s = std::net::UdpSocket::bind(if towards.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
+    crate::protect::socket(&s);
     s.connect(SocketAddr::new(towards, 9)).ok()?;
     s.local_addr().ok().map(|a| a.ip())
 }

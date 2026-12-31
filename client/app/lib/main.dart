@@ -358,7 +358,7 @@ class _HomePageState extends State<HomePage> {
               _ExitNodeSelector(
                 peers: s.peers,
                 selected: c.settings.exitNode,
-                onChanged: (v) { setState(() { c.settings.exitNode = v; c.exitAutoSelected = false; }); c.save(); },
+                onChanged: (v) { setState(() { c.settings.exitNode = v; c.exitChosen = true; }); c.save(); },
               ),
               if (c.egress != null) ...[
                 const SizedBox(height: 8),

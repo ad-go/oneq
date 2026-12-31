@@ -172,6 +172,7 @@ fn start(o: &Options, allowed: Allowed) -> Result<tokio::runtime::Runtime> {
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let listener = rt.block_on(TcpListener::bind(o.bind)).with_context(|| format!("listen on {}", o.bind))?;
+    crate::protect::socket(&listener);
     let server = Arc::new(Server {
         user: o.user.clone(),
         password: o.password.clone(),

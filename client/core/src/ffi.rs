@@ -280,7 +280,7 @@ pub extern "C" fn oneq_free_string(p: *mut c_char) {
 #[cfg(target_os = "android")]
 mod jni_api {
     use super::*;
-    use jni::objects::{JClass, JString};
+    use jni::objects::{JClass, JObject, JString, JValue};
     use jni::sys::{jint, jstring};
     use jni::JNIEnv;
 
@@ -321,6 +321,20 @@ mod jni_api {
         });
         let error = crate::hotspot::configure(&o, routed).err().map(|e| format!("{e:#}")).unwrap_or_default();
         env.new_string(error).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }
+
+    /// Keeps the VpnService that protects the node's sockets; `null` forgets it.
+    #[no_mangle]
+    pub extern "system" fn Java_ro_u1q_oneq_oneq_1app_NativeCore_setProtector(env: JNIEnv, _c: JClass, service: JObject) {
+        if service.is_null() {
+            crate::protect::set_hook(None);
+            return;
+        }
+        let (Ok(vm), Ok(service)) = (env.get_java_vm(), env.new_global_ref(&service)) else { return };
+        crate::protect::set_hook(Some(std::sync::Arc::new(move |fd| {
+            let Ok(mut env) = vm.attach_current_thread() else { return false };
+            env.call_method(&service, "protect", "(I)Z", &[JValue::Int(fd)]).and_then(|v| v.z()).unwrap_or(false)
+        })));
     }
 
     #[no_mangle]

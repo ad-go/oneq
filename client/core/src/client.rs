@@ -112,8 +112,15 @@ pub async fn prepare(cfg: Config, status: &Status) -> Result<Prepared> {
     });
     status.note(format!("address {}/{} mac {} mtu {}", info.ip, info.prefix, mac_to_string(&info.mac), info.mtu));
     // the routed networks are known before the interface exists: Android needs them to build the VPN interface
-    if cfg.accept_routes {
-        if let Ok((_, routes)) = control.nodes((info.ip, info.prefix)).await {
+    // It must be the same list the running node arrives at: Android rebuilds the interface, and restarts, when it differs.
+    if cfg.accept_routes || cfg.exit_node.is_some() {
+        if let Ok((members, mut routes)) = control.nodes((info.ip, info.prefix)).await {
+            let own_id = identity.node_id();
+            let local_nets = crate::routes_os::local_interface_nets();
+            routes.retain(|r| cfg.accept_routes && r.via != own_id && !local_nets.iter().any(|(ip, _)| r.contains(*ip)));
+            if let Some(exit) = cfg.exit_node.as_deref().and_then(|name| pick_exit_node(&members, name)) {
+                add_exit_routes(&mut routes, exit.id);
+            }
             status.update(|s| s.route_nets = route_nets(&routes));
         }
     }
@@ -148,6 +155,16 @@ pub fn create_tun(name: &str, info: &JoinInfo, wintun_dll: Option<&str>) -> Resu
 #[cfg(target_os = "android")]
 pub fn create_tun(_name: &str, _info: &JoinInfo, _wintun_dll: Option<&str>) -> Result<tun_rs::AsyncDevice> {
     Err(anyhow!("on Android the TUN descriptor comes from the VpnService"))
+}
+
+/// The two /1 routes that together cover 0.0.0.0/0 through the exit node without masking more specific routes.
+fn add_exit_routes(routes: &mut Vec<Route>, via: [u8; 16]) {
+    for first in [0u8, 128] {
+        let net = std::net::Ipv4Addr::new(first, 0, 0, 0);
+        if !routes.iter().any(|r| r.net == net && r.prefix == 1) {
+            routes.push(Route { net, prefix: 1, via, prio: 0 });
+        }
+    }
 }
 
 /// The distinct networks of the routes, sorted ("192.168.16.0/24").
@@ -519,12 +536,7 @@ async fn registry_loop(
                                 status.note(format!("internet traffic goes through the exit node {exit_name}; IPv6 traffic does not"));
                             }
                             let exit_via = exit_member.id;
-                            for (net_str, prefix) in [("0.0.0.0", 1u8), ("128.0.0.0", 1u8)] {
-                                let net: std::net::Ipv4Addr = net_str.parse().unwrap();
-                                if !accepted.iter().any(|r| r.net == net && r.prefix == prefix) {
-                                    accepted.push(crate::l3::Route { net, prefix, via: exit_via, prio: 0 });
-                                }
-                            }
+                            add_exit_routes(&mut accepted, exit_via);
                             // exception routes for relay host IPs so the control plane keeps working
                             if let Some(ek) = &exit_keeper {
                                 let relay_hosts: Vec<String> = cfg.relays.iter().filter_map(|u| {
@@ -675,6 +687,7 @@ async fn bind_udp(listen: &str, ipv6: bool) -> Result<(UdpSocket, bool)> {
                 let dual = (|| -> std::io::Result<UdpSocket> {
                     let s = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
                     s.set_only_v6(false)?;
+                    crate::protect::socket(&s);
                     s.bind(&socket2::SockAddr::from(std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), a.port())))?;
                     s.set_nonblocking(true)?;
                     UdpSocket::from_std(s.into())
@@ -686,7 +699,7 @@ async fn bind_udp(listen: &str, ipv6: bool) -> Result<(UdpSocket, bool)> {
             }
         }
     }
-    Ok((UdpSocket::bind(listen).await?, false))
+    Ok((crate::protect::udp_bind(listen).await?, false))
 }
 
 fn url_host(url: &str) -> String {

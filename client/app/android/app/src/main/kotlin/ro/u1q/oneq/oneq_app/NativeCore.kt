@@ -8,6 +8,7 @@ object NativeCore {
 
     external fun prepare(configJson: String): Int
     external fun run(fd: Int): Int
+    external fun setProtector(service: android.net.VpnService?)
     external fun stop()
     external fun status(): String
     external fun lastError(): String

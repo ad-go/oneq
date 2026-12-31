@@ -18,6 +18,7 @@ pub mod nativehost;
 pub mod netstack;
 pub mod peer;
 pub mod portmap;
+pub mod protect;
 pub mod proxy;
 pub mod relay;
 pub mod relaysvc;

@@ -624,6 +624,25 @@ async fn service_cmd(mut args: impl Iterator<Item = String>) -> Result<()> {
             println!("relay order saved");
             Ok(())
         }
+        // `service routing yes|no [EXIT-NODE]`: use routed LANs or not, and the exit node (none: direct internet)
+        "routing" => {
+            let accept = match args.next().as_deref() {
+                Some("yes") => true,
+                Some("no") => false,
+                _ => anyhow::bail!("usage: service routing yes|no [EXIT-NODE]"),
+            };
+            svc::set_routing(&svc::default_config_path(), accept, args.next())?;
+            #[cfg(windows)]
+            {
+                use oneq_core::winsvc as w;
+                w::stop()?;
+                w::start()?;
+            }
+            #[cfg(target_os = "macos")]
+            print!("{}", svc::launchd::control("restart")?);
+            println!("routing saved");
+            Ok(())
+        }
         "uninstall" | "start" | "stop" | "restart" | "status" => {
             #[cfg(windows)]
             {

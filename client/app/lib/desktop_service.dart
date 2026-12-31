@@ -112,6 +112,11 @@ class DesktopService {
         (['service', 'relays', ...relays], false)
       ]);
 
+  /// Saves the exit node and routed-LAN choice in the installed service and restarts it.
+  static Future<void> setRouting(bool acceptRoutes, String exitNode) => elevated([
+        (['service', 'routing', acceptRoutes ? 'yes' : 'no', if (exitNode.isNotEmpty) exitNode], false)
+      ]);
+
   static Future<void> control(String what) => elevated([
         (['service', what], false)
       ]);

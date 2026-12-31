@@ -225,7 +225,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     border: OutlineInputBorder(),
                   ),
                   items: options,
-                  onChanged: _locked ? null : (v) { setState(() { c.settings.exitNode = v ?? ''; c.exitAutoSelected = false; }); },
+                  onChanged: _locked ? null : (v) { setState(() { c.settings.exitNode = v ?? ''; c.exitChosen = true; }); },
                 ),
               );
             },

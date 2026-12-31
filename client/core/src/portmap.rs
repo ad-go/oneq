@@ -9,7 +9,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
 
 pub const PORT: u16 = 5351;
 const PROTO_UDP: u8 = 17;
@@ -288,7 +287,7 @@ pub fn soap_error(xml: &str) -> Option<u32> {
 async fn http_request(method: &str, url: &str, headers: &[(&str, String)], body: &[u8]) -> Option<(u16, String)> {
     let (host, port, path) = split_url(url)?;
     let t = Duration::from_secs(4);
-    let mut s = tokio::time::timeout(t, TcpStream::connect((host.as_str(), port))).await.ok()?.ok()?;
+    let mut s = tokio::time::timeout(t, crate::protect::tcp_connect(host.as_str(), port)).await.ok()?.ok()?;
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -328,7 +327,7 @@ async fn http_request(method: &str, url: &str, headers: &[(&str, String)], body:
 /// Send `payload` to `dst` from a fresh socket and wait for an answer that `check` accepts (retransmitting, as the RFCs do).
 async fn udp_exchange<T>(dst: SocketAddr, payload: &[u8], check: impl Fn(&[u8]) -> Option<T>, retries: &[Duration]) -> Option<T> {
     let bind = if dst.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-    let s = UdpSocket::bind(bind).await.ok()?;
+    let s = crate::protect::udp_bind(bind).await.ok()?;
     s.connect(dst).await.ok()?;
     let mut buf = [0u8; 1100];
     for wait in retries {
@@ -435,7 +434,7 @@ impl PortMapper {
         if let Some(i) = &self.igd {
             return Some(i.clone());
         }
-        let s = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+        let s = crate::protect::udp_bind("0.0.0.0:0").await.ok()?;
         let _ = s.set_multicast_ttl_v4(2);
         for st in IGD_TARGETS {
             let _ = s.send_to(&ssdp_search(st), self.ssdp_addr).await;
@@ -604,7 +603,7 @@ impl PortMapper {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, UdpSocket};
 
     const EXT: &str = "203.0.113.7";
 

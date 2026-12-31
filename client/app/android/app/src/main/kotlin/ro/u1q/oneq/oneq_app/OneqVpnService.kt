@@ -21,8 +21,8 @@ import java.net.NetworkInterface
 /**
  * The oneq node as an Android foreground service: it owns the whole life cycle (login, VPN interface, engine, retry
  * after failures) so the node keeps running when the app is closed, shows a status-bar notification, and can start
- * at boot or as the system's always-on VPN. Only the mesh subnet is routed through the interface, so the core's own
- * sockets (relay, UDP to peers) use the normal network and need no `protect()`.
+ * at boot or as the system's always-on VPN. With an exit node the default route goes through the interface, so the
+ * core protects its own sockets (relay, UDP to peers) through this service.
  */
 class OneqVpnService : VpnService() {
     companion object {
@@ -30,6 +30,8 @@ class OneqVpnService : VpnService() {
         const val ACTION_STOP = "ro.1q.oneq.STOP"
         const val ACTION_BOOT = "ro.1q.oneq.BOOT"     // start with the saved config, if any
         const val ACTION_RELAYS = "ro.1q.oneq.RELAYS" // extras: relays (the new order); reconnects the running node
+        const val ACTION_ROUTING = "ro.1q.oneq.ROUTING" // extras: exit_node, accept_routes; reconnects when they differ
+        private const val EXIT_DNS = "1.1.1.1"
         private const val CHANNEL = "oneq-status"
         private const val NOTIFICATION_ID = 1
 
@@ -57,6 +59,21 @@ class OneqVpnService : VpnService() {
                 } else if (!running) {
                     stopSelf()
                     return START_NOT_STICKY
+                }
+            }
+            ACTION_ROUTING -> {
+                if (!running) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val exit = intent.getStringExtra("exit_node") ?: ""
+                val accept = intent.getBooleanExtra("accept_routes", false)
+                val c = JSONObject(config)
+                if (c.optString("exit_node") != exit || c.optBoolean("accept_routes") != accept) {
+                    if (exit.isEmpty()) c.remove("exit_node") else c.put("exit_node", exit)
+                    config = c.put("accept_routes", accept).toString()
+                    if (ConfigStore.exists(this)) ConfigStore.save(this, config)
+                    reconfigure = true
                 }
             }
             ACTION_START -> {
@@ -89,6 +106,7 @@ class OneqVpnService : VpnService() {
 
     private fun loop() {
         ConfigStore.provideStorageKey(this)
+        NativeCore.setProtector(this)
         var wait = 5000L
         while (!stopping) {
             reconfigure = false
@@ -148,6 +166,7 @@ class OneqVpnService : VpnService() {
             if (!stopping && !sleep(wait)) break
         }
         NativeCore.stop()
+        NativeCore.setProtector(null)
         running = false
         if (stopping) stopSelfDelayed()
     }
@@ -206,6 +225,7 @@ class OneqVpnService : VpnService() {
     private fun isLocalRoute(cidr: String): Boolean = try {
         val (netStr, prefixStr) = cidr.split("/")
         val prefix = prefixStr.toInt()
+        if (prefix < 8) return false // the halves of the default route (exit node) are never "the local network"
         val mask = if (prefix == 0) 0 else (-1 shl (32 - prefix))
         val routeBytes = (InetAddress.getByName(netStr) as? Inet4Address)?.address ?: return false
         val routeNet = routeBytes.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xff) } and mask
@@ -235,6 +255,8 @@ class OneqVpnService : VpnService() {
                 b.addRoute(n, p.toInt())
             }
         }
+        // the Wi-Fi router's DNS server is out of reach once everything goes through the exit node
+        if ("0.0.0.0/1" in routed) b.addDnsServer(EXIT_DNS)
         b.establish()
     } catch (e: Exception) {
         null

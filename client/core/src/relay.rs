@@ -8,7 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, Mutex, Notify};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use tokio_tungstenite::{connect_async_tls_with_config, Connector};
+use tokio_tungstenite::{client_async_tls_with_config, Connector};
 
 use crate::control::Control;
 use crate::engine::Event;
@@ -49,7 +49,10 @@ pub async fn run(mut ctx: RelayCtx) {
         let outcome: Result<(), anyhow::Error> = async {
             let mut req = url.as_str().into_client_request()?;
             req.headers_mut().insert("Authorization", format!("Bearer {token}").parse()?);
-            let (ws, _) = connect_async_tls_with_config(req, None, false, Some(Connector::Rustls(tls))).await?;
+            let host = req.uri().host().ok_or_else(|| anyhow::anyhow!("the relay URL has no host"))?.to_string();
+            let port = req.uri().port_u16().unwrap_or(if req.uri().scheme_str() == Some("ws") { 80 } else { 443 });
+            let tcp = crate::protect::tcp_connect(&host, port).await?;
+            let (ws, _) = client_async_tls_with_config(req, tcp, None, Some(Connector::Rustls(tls))).await?;
             let (mut tx, mut rx) = ws.split();
             ctx.connected.store(true, Ordering::Relaxed);
             ctx.status.update(|s| s.relay_connected = true);

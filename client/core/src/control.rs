@@ -10,7 +10,6 @@ use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::l3::mac_from_str;
@@ -137,7 +136,7 @@ pub async fn http_request(
     if let Some(b) = body {
         req.push_str(b);
     }
-    let tcp = timeout(Duration::from_secs(10), TcpStream::connect((host.as_str(), port)))
+    let tcp = timeout(Duration::from_secs(10), crate::protect::tcp_connect(&host, port))
         .await
         .map_err(|_| anyhow!("connect to {host}:{port} timed out"))?
         .with_context(|| format!("connect to {host}:{port}"))?;
