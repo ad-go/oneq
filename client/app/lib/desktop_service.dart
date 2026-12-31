@@ -107,6 +107,11 @@ class DesktopService {
     }
   }
 
+  /// Saves a new relay order in the installed service and restarts it.
+  static Future<void> setRelays(List<String> relays) => elevated([
+        (['service', 'relays', ...relays], false)
+      ]);
+
   static Future<void> control(String what) => elevated([
         (['service', what], false)
       ]);

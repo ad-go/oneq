@@ -329,6 +329,8 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("POST /admin/api/c/{comm}/users", requireAdmin(acfg, handleAdminUserAdd(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserEdit(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserDel(store)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/nodes", requireAdmin(acfg, handleAdminAddNode(store, fpm)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/reservations/{name}", requireAdmin(acfg, handleAdminDeleteReservation(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminEditNode(store)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/export", requireAdmin(acfg, handleAdminExportNode(store, fpm)))

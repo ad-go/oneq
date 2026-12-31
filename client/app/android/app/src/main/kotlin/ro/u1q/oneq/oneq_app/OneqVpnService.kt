@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -28,6 +29,7 @@ class OneqVpnService : VpnService() {
         const val ACTION_START = "ro.1q.oneq.START"   // extras: config (JSON), persist (Boolean)
         const val ACTION_STOP = "ro.1q.oneq.STOP"
         const val ACTION_BOOT = "ro.1q.oneq.BOOT"     // start with the saved config, if any
+        const val ACTION_RELAYS = "ro.1q.oneq.RELAYS" // extras: relays (the new order); reconnects the running node
         private const val CHANNEL = "oneq-status"
         private const val NOTIFICATION_ID = 1
 
@@ -37,12 +39,25 @@ class OneqVpnService : VpnService() {
 
     @Volatile private var stopping = false
     private var worker: Thread? = null
+    @Volatile private var config = ""
+    @Volatile private var reconfigure = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 shutdown()
                 return START_NOT_STICKY
+            }
+            ACTION_RELAYS -> {
+                val relays = intent.getStringArrayListExtra("relays")
+                if (running && relays != null && relays.isNotEmpty()) {
+                    config = JSONObject(config).put("relays", JSONArray(relays as List<String>)).toString()
+                    if (ConfigStore.exists(this)) ConfigStore.save(this, config)
+                    reconfigure = true
+                } else if (!running) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
             }
             ACTION_START -> {
                 val cfg = intent.getStringExtra("config") ?: return START_NOT_STICKY
@@ -68,13 +83,16 @@ class OneqVpnService : VpnService() {
         running = true
         stopping = false
         lastError = ""
-        worker = Thread({ loop(cfg) }, "oneq-node").also { it.start() }
+        config = cfg
+        worker = Thread({ loop() }, "oneq-node").also { it.start() }
     }
 
-    private fun loop(cfg: String) {
+    private fun loop() {
         ConfigStore.provideStorageKey(this)
         var wait = 5000L
         while (!stopping) {
+            reconfigure = false
+            val cfg = config
             if (NativeCore.prepare(cfg) != 0) {
                 lastError = NativeCore.lastError()
                 notify("Offline: $lastError")
@@ -102,6 +120,10 @@ class OneqVpnService : VpnService() {
             var rerouted = false
             val socks = JSONObject(cfg)
             while (!stopping) {
+                if (reconfigure) {
+                    rerouted = true // start over with the new settings, without the retry pause
+                    break
+                }
                 val s = try { JSONObject(NativeCore.status()) } catch (e: Exception) { null }
                 if (s != null) {
                     val peers = s.optJSONArray("peers")

@@ -108,6 +108,22 @@ func joinNode(store *Store, comm, user, role string, nid []byte, pubB64, name st
 		if err := store.UpsertNode(comm, nidHex, cur); err != nil {
 			return nil, err
 		}
+		// a node that announced itself before logging in: still pending, but it may have been added on /admin
+		if cur.Pending {
+			res, err := claimReservation(store, comm, user, name)
+			if err != nil {
+				return nil, err
+			}
+			if res != nil && res.IP != "" {
+				cur.IP, cur.MAC, cur.Owner, cur.Pending = res.IP, deriveMAC(nid, 0), user, false
+				if err := store.AdminUpdateNode(comm, nidHex, cur.Name, cur.IP, cur.MAC, cur.Owner); err != nil {
+					return nil, err
+				}
+				if err := store.DeleteReservation(comm, name); err != nil {
+					return nil, err
+				}
+			}
+		}
 		return cur, nil
 	}
 	n, err := store.CountNodes(comm)
@@ -136,8 +152,14 @@ func joinNode(store *Store, comm, user, role string, nid []byte, pubB64, name st
 	if err != nil {
 		return nil, err
 	}
-	ip, err := allocIP(c.Subnet, nid, ips)
+	res, err := claimReservation(store, comm, user, name)
 	if err != nil {
+		return nil, err
+	}
+	var ip string
+	if res != nil && res.IP != "" {
+		ip = res.IP
+	} else if ip, err = allocIP(c.Subnet, nid, ips); err != nil {
 		return nil, err
 	}
 	var mac string
@@ -150,6 +172,11 @@ func joinNode(store *Store, comm, user, role string, nid []byte, pubB64, name st
 	rec := &NodeRecord{Pub: pubB64, Name: name, IP: ip, MAC: mac, Owner: user, PoP: verified}
 	if err := store.UpsertNode(comm, nidHex, rec); err != nil {
 		return nil, err
+	}
+	if res != nil {
+		if err := store.DeleteReservation(comm, name); err != nil {
+			return nil, err
+		}
 	}
 	return rec, nil
 }

@@ -11,6 +11,11 @@ package main
 // that sets a fresh account password and bundles it with the node's settings, encrypted under a
 // separate export passphrase.
 //
+// "add node" (reserve.go) reserves a name, account and address and downloads the settings file for
+// the new device.
+//
+// With -admin-totp-file, /admin asks for a TOTP code unless reached directly on a private address.
+//
 // Pre-login enrollment lets a node prove possession of its own key (pop.go) and announce its
 // device name/serial and self-reported exit/routing capability before ever logging in (nodes.go's
 // handleAnnounce), landing as a Pending registry row that the admin page lists separately, with
@@ -45,4 +50,4 @@ package main
 // operator has to opt a host in deliberately so it doesn't appear as a second ruleset next to the
 // existing manual oneq-gateway script already running on m and dev without that being a real
 // decision.
-const Version = "0.7.0"
+const Version = "0.9.0"

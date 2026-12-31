@@ -265,6 +265,35 @@ class OneqController extends ChangeNotifier {
     }
   }
 
+  /// Moves [relay] to the top of the list, saves the order and, when connected, reconnects through it.
+  Future<void> preferRelay(String relay) async {
+    final list = settings.relayList;
+    if (busy || !list.contains(relay) || list.first == relay) return;
+    final order = [relay, ...list.where((r) => r != relay)];
+    final before = settings.relays;
+    settings.relays = order.join('\n');
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      if (active) {
+        if (Platform.isAndroid) {
+          await vpn.invokeMethod('relays', {'relays': order});
+        } else {
+          await DesktopService.setRelays(order);
+        }
+        _startedAt = DateTime.now();
+      }
+      await save();
+    } catch (e) {
+      settings.relays = before;
+      error = e.toString();
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   void _watch() {
     _timer?.cancel();
     _timer = Timer.periodic(Duration(seconds: _desktop ? 2 : 1), (_) => poll());

@@ -74,6 +74,18 @@ type adminConfig struct {
 	secret     []byte
 }
 
+// directAccess reports a login made straight to a private address of this host (mesh or LAN), not
+// through the public https:// names, which is the one case with no TOTP code. Anything else asks for
+// it: a host name, a public address, or a TLS proxy in front.
+func directAccess(req *http.Request) bool {
+	host := req.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && (ip.IsPrivate() || ip.IsLoopback()) && req.TLS == nil && req.Header.Get("X-Forwarded-Proto") != "https"
+}
+
 func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		var body struct{ Password, Totp string }
@@ -92,7 +104,7 @@ func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 			http.Error(w, "invalid credentials", http.StatusUnauthorized)
 			return
 		}
-		if cfg.totpSecret != "" {
+		if cfg.totpSecret != "" && !directAccess(req) {
 			if totpMatch(cfg.totpSecret, body.Totp, time.Now(), -1) < 0 {
 				guard.failure(key)
 				http.Error(w, "invalid or missing TOTP code", http.StatusUnauthorized)
@@ -765,8 +777,14 @@ func handleAdminComm(store *Store, reg *registry) http.HandlerFunc {
 			http.Error(w, "storage error", http.StatusInternalServerError)
 			return
 		}
+		reservations, err := store.ListReservations(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
+			"reservations": reservations,
 			"name": comm, "subnet": c.Subnet, "mtu": c.MTU, "max_nodes": c.MaxNodes,
 			"users": usersOut, "nodes": nodesOut, "routes": routesJSON(routes),
 		})
@@ -788,7 +806,7 @@ const adminHTML = `<!doctype html>
   td, th { border-bottom: 1px solid #ddd; padding: .4rem; text-align: left; font-size: .9rem; }
   .online { color: #27ae60; } .offline { color: #999; }
   #err { color: #c0392b; margin-top: .5rem; }
-  #overview, #nodeEdit, #nodeExport { display: none; }
+  #overview, #nodeEdit, #nodeExport, #nodeAdd { display: none; }
   .view { border: 1px solid #ddd; border-radius: 6px; padding: 1rem; margin-top: 1rem; }
   .view label { display: block; margin-top: .6rem; font-size: .85rem; color: #555; }
   .view input[type=text], .view input[type=password] { width: 100%; box-sizing: border-box; margin-top: .2rem; }
@@ -805,6 +823,7 @@ const adminHTML = `<!doctype html>
 <h1>oneq relay admin — Go prototype</h1>
 <div id="login">
   <input id="pw" type="password" placeholder="admin password">
+  <input id="totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="TOTP code (https)">
   <button onclick="login()">Log in</button>
   <div id="err"></div>
 </div>
@@ -855,6 +874,22 @@ const adminHTML = `<!doctype html>
   </div>
 </div>
 
+<div id="nodeAdd" class="view">
+  <h2>Add node</h2>
+  <p class="hint" style="display:block">Reserves a name and an address and downloads the settings file for the new
+    device, encrypted with the account's password. Import it in the oneq app and type that password. The device takes
+    the reserved address when it first connects under this name. The account's password is not changed.</p>
+  <label>name<input id="addName" type="text"></label>
+  <label>owner (account)<select id="addOwner"></select></label>
+  <label>IP (empty = first free)<input id="addIP" type="text"></label>
+  <label>the account's password<input id="addPw" type="password" autocomplete="off"></label>
+  <div style="margin-top:1rem">
+    <button onclick="doAdd()">Add and download</button>
+    <button onclick="refresh()">Close</button>
+  </div>
+  <div id="addErr" class="err"></div>
+</div>
+
 <div id="nodeExport" class="view">
   <h2>Export node for client install</h2>
   <div id="exportId" style="font-size:.8rem;color:#777"></div>
@@ -877,7 +912,7 @@ async function login() {
   document.getElementById('err').textContent = '';
   const pw = document.getElementById('pw').value;
   const r = await fetch('/admin/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({password: pw})});
+    body: JSON.stringify({password: pw, totp: document.getElementById('totp').value.trim()})});
   if (!r.ok) { document.getElementById('err').textContent = await r.text(); return; }
   const d = await r.json();
   token = d.token;
@@ -927,7 +962,24 @@ async function refresh() {
       actions.appendChild(del);
       t.appendChild(tr);
     }
+    for (const res of (c.reservations || [])) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td>&mdash;</td><td>' + res.ip + '</td><td></td><td>' + res.name + '</td><td>' + res.owner +
+        '</td><td class="offline">waiting</td><td></td>';
+      const del = document.createElement('button');
+      del.textContent = 'delete';
+      del.onclick = async () => {
+        await fetch('/admin/api/c/' + c.name + '/reservations/' + encodeURIComponent(res.name), {method: 'DELETE', headers: authHeaders()});
+        refresh();
+      };
+      tr.lastElementChild.appendChild(del);
+      t.appendChild(tr);
+    }
     el.appendChild(t);
+    const add = document.createElement('button');
+    add.textContent = 'add node';
+    add.onclick = () => openAdd(c.name);
+    el.appendChild(add);
     renderUsers(c, el);
     renderPending(c, el);
   }
@@ -1135,7 +1187,39 @@ async function approvePending(comm, id, owner, name, errEl) {
   if (!r.ok) { errEl.textContent = await r.text(); return; }
   await refresh();
 }
+let addingTo = null;
+function openAdd(comm) {
+  addingTo = comm;
+  closeViews();
+  document.getElementById('overview').style.display = 'none';
+  document.getElementById('nodeAdd').style.display = 'block';
+  for (const id of ['addName', 'addIP', 'addPw']) document.getElementById(id).value = '';
+  document.getElementById('addErr').textContent = '';
+  const sel = document.getElementById('addOwner');
+  sel.innerHTML = '';
+  for (const u of (commCache[comm].users || [])) sel.appendChild(new Option(u.user, u.user));
+}
+async function doAdd() {
+  const errEl = document.getElementById('addErr');
+  errEl.textContent = '';
+  const name = document.getElementById('addName').value.trim();
+  const r = await fetch('/admin/api/c/' + addingTo + '/nodes', {method: 'POST', headers: authHeaders(true), body: JSON.stringify({
+    name: name,
+    owner: document.getElementById('addOwner').value,
+    ip: document.getElementById('addIP').value.trim(),
+    account_password: document.getElementById('addPw').value,
+  })});
+  if (!r.ok) { errEl.textContent = await r.text(); return; }
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'oneq-settings-' + name + '.enc.json';
+  a.click();
+  URL.revokeObjectURL(url);
+  await refresh();
+}
 function closeViews() {
+  document.getElementById('nodeAdd').style.display = 'none';
   document.getElementById('nodeEdit').style.display = 'none';
   document.getElementById('nodeExport').style.display = 'none';
   document.getElementById('overview').style.display = 'block';

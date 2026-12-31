@@ -81,6 +81,17 @@ pub fn default_config_path() -> PathBuf {
     service_dir().join("client.json")
 }
 
+/// Changes the relay list (and so the order they are tried in) of an installed service; the rest of its settings stays.
+pub fn set_relays(path: &Path, relays: Vec<String>) -> Result<()> {
+    if relays.is_empty() || relays.iter().any(|r| !r.starts_with("https://")) {
+        bail!("give one or more https:// relay URLs");
+    }
+    let mut c = ServiceConfig::load(path)?;
+    c.relays = relays;
+    // written in place: the file keeps its permissions
+    std::fs::write(path, serde_json::to_string_pretty(&c)?).with_context(|| format!("write {}", path.display()))
+}
+
 impl ServiceConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let txt = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
@@ -371,6 +382,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn the_relay_order_can_be_changed_without_touching_the_rest() {
+        let p = std::env::temp_dir().join(format!("oneq-svc-relays-{}.json", std::process::id()));
+        std::fs::write(&p, r#"{"relays":["https://a","https://b"],"community":"c","user":"u","password_file":"pw","key_file":"k","accept_routes":true}"#).unwrap();
+        set_relays(&p, vec!["https://b".into(), "https://a".into()]).unwrap();
+        let c = ServiceConfig::load(&p).unwrap();
+        assert_eq!((c.relays, c.accept_routes, c.user), (vec!["https://b".to_string(), "https://a".to_string()], true, "u".to_string()));
+        assert!(set_relays(&p, vec![]).is_err() && set_relays(&p, vec!["http://a".into()]).is_err());
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]

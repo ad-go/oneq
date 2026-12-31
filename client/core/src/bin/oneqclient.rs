@@ -610,6 +610,20 @@ async fn service_cmd(mut args: impl Iterator<Item = String>) -> Result<()> {
             println!("service installed; configuration in {}", cfg_path.display());
             Ok(())
         }
+        // the first relay is the one connected to; the service restarts with the new order
+        "relays" => {
+            svc::set_relays(&svc::default_config_path(), args.collect())?;
+            #[cfg(windows)]
+            {
+                use oneq_core::winsvc as w;
+                w::stop()?;
+                w::start()?;
+            }
+            #[cfg(target_os = "macos")]
+            print!("{}", svc::launchd::control("restart")?);
+            println!("relay order saved");
+            Ok(())
+        }
         "uninstall" | "start" | "stop" | "restart" | "status" => {
             #[cfg(windows)]
             {

@@ -41,6 +41,13 @@ class MainActivity : FlutterActivity() {
                         startActivityForResult(intent, vpnRequest)
                     }
                 }
+                "relays" -> {
+                    startService(
+                        Intent(this, OneqVpnService::class.java).setAction(OneqVpnService.ACTION_RELAYS)
+                            .putStringArrayListExtra("relays", ArrayList(call.argument<List<String>>("relays")!!))
+                    )
+                    result.success(null)
+                }
                 "stop" -> {
                     startService(Intent(this, OneqVpnService::class.java).setAction(OneqVpnService.ACTION_STOP))
                     result.success(null)

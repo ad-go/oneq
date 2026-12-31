@@ -47,6 +47,7 @@ var replTables = []replTable{
 	{"users", []string{"comm", "user"}, []string{"hash", "role", "tokgen", "disabled", "max_nodes"}},
 	{"nodes", []string{"comm", "id"}, []string{"pub", "name", "ip", "mac", "owner", "offer", "nat_type", "exit_node", "exit_node_by", "pop", "endpoints"}},
 	{"routes", []string{"comm", "cidr", "via"}, []string{"by", "prio"}},
+	{"reservations", []string{"comm", "name"}, []string{"owner", "ip"}},
 	{"relay_grants", []string{"comm", "id"}, []string{"by", "max_kbps", "exp"}},
 }
 

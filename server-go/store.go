@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS nodes (
 	routable_nets TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (comm, id)
 );
+CREATE TABLE IF NOT EXISTS reservations (
+	comm TEXT NOT NULL,
+	name TEXT NOT NULL,
+	owner TEXT NOT NULL,
+	ip TEXT NOT NULL,
+	PRIMARY KEY (comm, name)
+);
 CREATE TABLE IF NOT EXISTS routes (
 	comm TEXT NOT NULL,
 	cidr TEXT NOT NULL,
@@ -409,6 +416,9 @@ func (s *Store) SetDisabled(comm, user string, disabled bool) error {
 }
 
 func (s *Store) DeleteUser(comm, user string) error {
+	if _, err := s.db.Exec("DELETE FROM reservations WHERE comm = ? AND owner = ?", comm, user); err != nil {
+		return err
+	}
 	_, err := s.db.Exec("DELETE FROM users WHERE comm = ? AND user = ?", comm, user)
 	return err
 }
@@ -562,7 +572,7 @@ func (s *Store) DeleteNode(comm, id string) error {
 }
 
 func (s *Store) UsedIPsAndMACs(comm string) (ips, macs map[string]bool, err error) {
-	rows, err := s.db.Query("SELECT ip, mac FROM nodes WHERE comm = ?", comm)
+	rows, err := s.db.Query("SELECT ip, mac FROM nodes WHERE comm = ? UNION ALL SELECT ip, '' FROM reservations WHERE comm = ?", comm, comm)
 	if err != nil {
 		return nil, nil, err
 	}

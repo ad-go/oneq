@@ -335,6 +335,8 @@ class _HomePageState extends State<HomePage> {
                       ),
                       title: Text(r),
                       subtitle: Text(r == s.relayUrl ? (s.relayConnected ? 'Connected' : 'Disconnected') : 'Standby'),
+                      trailing: r == c.settings.relayList.first ? const Icon(Icons.vertical_align_top, size: 18) : null,
+                      onTap: c.busy || r == c.settings.relayList.first ? null : () => c.preferRelay(r),
                     ),
                   if (s.natType.isNotEmpty)
                     ListTile(
