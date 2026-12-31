@@ -1,6 +1,6 @@
-7f066b3f4bdf21bd6b72534c447ae04691e86b1ac1f8b497512b652436b740fd *./android/app-release.apk
-0bccb897b9fb93b88259010c75d6ff85017406c23aa76516015eaae0e6d6643c *./browser/oneq-browser-chromium-0.0.6.zip
-2c6eef314c031bc52d0061a0103669ef0f5971966060eccefc456d780ea8eecb *./browser/oneq-browser-firefox-0.0.6.zip
-04d4c1c1cddbfdb7efa1c3c095f9689ea7f0a0295fb06554b5a4c0988c3e4c37 *./macos/oneq-node-macos-arm64.tar.gz
-8274c12d429aa6299d5912d4a917bb21d169081161391b404987083132984899 *./macos/oneq-node-macos-x64.tar.gz
-0273cee08f56e9c78c45c960b7b7059f3fcbb101b93ce5b897fd73f0ca64f201 *./windows/oneq-node-windows-x64.msi
+bba58b8d8d61fa6c63d302a4013a6c6951f5f0f5abb318d8006e3110398059f7 *./android/app-release.apk
+c7a669bb0ac94835d5df871b999e3ad94ecd3df5fa7eefb4ec00b4f1654360df *./browser/oneq-browser-chromium-0.0.7.zip
+a36aff35a6fb92c5a02f04d4ea142858f487326d94b17d262d3b6dc2bce07908 *./browser/oneq-browser-firefox-0.0.7.zip
+8360ded830fbac748e84b85ffb3f0ebd90bf33d81f49a77a86efce5f99b227ac *./macos/oneq-node-macos-arm64.tar.gz
+a185cbaa391a4bae707d6d784db1246b81d32c9f7184684562dc01caceeab54a *./macos/oneq-node-macos-x64.tar.gz
+ccb892d4af0dddd53e0aba24c15761113c83b4f26bc3f32feeb14f6a73bc5324 *./windows/oneq-node-windows-x64.msi

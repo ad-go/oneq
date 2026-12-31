@@ -4,7 +4,7 @@
 set -u
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
-VERSION=${VERSION:-0.0.6}
+VERSION=${VERSION:-0.0.7}
 put() { # SOURCE DESTINATION-DIR
     if [ -f "$1" ]; then cp -f "$1" "$2/" && echo "ok       $2/$(basename "$1")"; else echo "MISSING  $1"; fi
 }
