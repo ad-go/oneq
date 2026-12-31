@@ -222,7 +222,7 @@ impl Host {
                 if p.len() > 256 || p.contains('\n') || p.contains('\r') {
                     bail!("the password is too long or has line breaks");
                 }
-                write_private(&self.pass_path(), p.as_bytes())?;
+                crate::atrest::write(&self.pass_path(), p)?;
             }
             _ => {
                 if req.get("clear_password") == Some(&Value::Bool(true)) {
@@ -294,6 +294,9 @@ impl Host {
             Some("hello") => Ok(json!({"ok": true, "host": HOST_NAME, "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS})),
             Some("get") | Some("status") => Ok(self.state()),
             Some("set") => self.set(req),
+            // an exported settings file is encrypted; the extension cannot derive the key itself
+            Some("decrypt_settings") => crate::settingsenc::decrypt(req["passphrase"].as_str().unwrap_or(""), req["text"].as_str().unwrap_or(""))
+                .map(|t| json!({"ok": true, "text": t})),
             Some("start") => self.start(),
             Some("stop") => {
                 self.stop();
@@ -556,7 +559,9 @@ mod tests {
         assert_eq!(r["has_password"], true);
         assert_eq!(r["complete"], true);
         assert!(!r.to_string().contains(secret), "the password must not come back");
-        assert_eq!(std::fs::read_to_string(d.join("browser.pass")).unwrap(), secret);
+        let stored = std::fs::read_to_string(d.join("browser.pass")).unwrap();
+        assert!(!stored.contains(secret), "sealed on disk");
+        assert_eq!(crate::atrest::open(&stored).unwrap(), secret);
         assert!(!std::fs::read_to_string(d.join("browser.json")).unwrap().contains(secret), "not in the settings file either");
         // keeping the stored password when none is sent, clearing it on request
         let r = h.handle(&json!({"id": 8, "cmd": "set", "config": {"relays": ["https://r.example.org:8443"], "community": "lan", "user": "bob"}}));

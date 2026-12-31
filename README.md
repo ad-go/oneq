@@ -41,6 +41,14 @@ Aceeași rețea poate avea până la 4 gateway-uri (redundanță): clientul folo
 Gatewayul este un nod obișnuit cu `ip_forward` și NAT (`deploy/oneq-gateway`, `deploy/oneq-gateway.service`: doar rețeaua anunțată iese din rețeaua oneq; `ONEQ_GATEWAY_NET=0.0.0.0/0` îl trece în modul exit-node, fără nicio restricție de destinație). Clienții Rust primesc rutele cu `--accept-routes`
 (`accept_routes` în configurația serviciului, implicit oprit) și acceptă doar rețele private din afara rețelei oneq. Detalii: ARCHITECTURE.md, `client/README.md`.
 
+### Choosing the exit address
+
+An exit node with several ways out (an extra default route in a non-main routing table) can let each member pick one. Start it with `oneqnode-go ... -egress`
+(Linux; `-egress-port`, default 8470; `-egress-probe-url`, default `https://api.ipify.org`, empty disables the address discovery) next to `deploy/oneq-gateway` in exit mode,
+which then NATs on every uplink, sets `rp_filter=2` on the non-default ones and opens the port to the mesh. The API (`GET`/`POST /v1/egress`) listens on the node's mesh
+address only and identifies a member by its mesh address. "auto" keeps the default route; if a router behind it rotates several public addresses, they are listed together
+and cannot be picked one by one. The apps show the list under the exit node selector; on the command line: `oneqclient exit-address [ID]`.
+
 ## Relay pe Windows și macOS
 
 Pachetele pentru Windows și macOS conțineau, pe lângă nod, și o ediție „server” care împacheta relay-ul Python (3.13 / OpenSSL 3.5 propriu) pentru instalare locală

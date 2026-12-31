@@ -35,6 +35,7 @@ options for `up`:
   --no-ipv6             IPv4 only (no dual-stack socket, no IPv6 candidates)
   --accept-routes       use the private networks the administrator routed through a gateway member (routes are installed on the TUN interface; off by default)
   --exit-node NAME      route all internet traffic through the named node (the administrator must have marked it as an exit node)
+  exit-address [ID]     list the public addresses the exit node in use can send us out through; with ID, pick one
   --no-update-check     do not check GitHub for a newer release (default: check at start and every 24 h; nothing is installed automatically)
   --force-relay         send everything through the relay
   --no-relay            direct UDP only
@@ -117,7 +118,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
         }
     }
     cfg.password = match pwfile {
-        Some(f) => std::fs::read_to_string(&f).with_context(|| format!("read {f}"))?.trim().to_string(),
+        Some(f) => oneq_core::atrest::open(&std::fs::read_to_string(&f).with_context(|| format!("read {f}"))?)?,
         None => std::env::var("ONEQ_PASSWORD").unwrap_or_default(),
     };
     if cfg.relays.is_empty() || cfg.community.is_empty() || cfg.user.is_empty() || cfg.password.is_empty() {
@@ -147,6 +148,32 @@ async fn main() -> Result<()> {
     match cmd.as_str() {
         "version" | "--version" | "-V" => {
             println!("oneqclient {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "exit-address" => {
+            let status = std::fs::read_to_string(oneq_core::svc::service_dir().join("status.json")).context("the oneq service is not running")?;
+            let node = oneq_core::egress::exit_address_of(&status).context("no exit node is in use")?;
+            let choice = args.next();
+            let r = oneq_core::egress::request((node, oneq_core::egress::PORT).into(), choice.as_deref())?;
+            for e in r.egress {
+                println!("{} {:<12} {}", if e.id == r.selected { "*" } else { " " }, e.id, e.ips.join(", "));
+            }
+            Ok(())
+        }
+        // for the GUIs that do not link the library: the password is the first line of stdin, never an argument
+        "settings-encrypt" | "settings-decrypt" => {
+            let mut input = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
+            let (pass, text) = input.split_once('\n').context("stdin: the password on the first line, then the file")?;
+            let pass = pass.trim_end_matches('\r');
+            let out = if cmd == "settings-encrypt" { oneq_core::settingsenc::encrypt(pass, text)? } else { oneq_core::settingsenc::decrypt(pass, text)? };
+            println!("{out}");
+            Ok(())
+        }
+        // for the Linux GUI, which exports the node key inside an encrypted settings file
+        "storage-read" => {
+            let path = args.next().context("storage-read needs a file")?;
+            println!("{}", oneq_core::atrest::open(&std::fs::read_to_string(&path).with_context(|| format!("read {path}"))?)?);
             Ok(())
         }
         "genkey" => {

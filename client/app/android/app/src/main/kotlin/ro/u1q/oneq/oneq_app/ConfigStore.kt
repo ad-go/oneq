@@ -3,6 +3,8 @@ package ro.u1q.oneq.oneq_app
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.SecureRandom
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -32,11 +34,35 @@ object ConfigStore {
         return g.generateKey()
     }
 
-    fun save(ctx: Context, json: String) {
+    private fun wrap(plain: ByteArray): ByteArray {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, key())
-        val out = c.iv + c.doFinal(json.toByteArray())
-        File(ctx.filesDir, FILE).writeBytes(out)
+        return c.iv + c.doFinal(plain)
+    }
+
+    private fun unwrap(b: ByteArray): ByteArray {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12))
+        return c.doFinal(b, 12, b.size - 12)
+    }
+
+    /**
+     * Gives the Rust core the key it seals the node key file with: 32 random bytes, kept on disk wrapped by the
+     * Keystore key. Call before the core touches the node key.
+     */
+    @Synchronized
+    fun provideStorageKey(ctx: Context) {
+        val f = File(ctx.filesDir, "storage.key.enc")
+        val raw = try {
+            if (f.exists()) unwrap(f.readBytes()) else null
+        } catch (e: Exception) {
+            null // the Keystore key is gone: what was sealed with it cannot be opened any more
+        } ?: ByteArray(32).also { SecureRandom().nextBytes(it); f.writeBytes(wrap(it)) }
+        NativeCore.setStorageKey(Base64.encodeToString(raw, Base64.NO_WRAP))
+    }
+
+    fun save(ctx: Context, json: String) {
+        File(ctx.filesDir, FILE).writeBytes(wrap(json.toByteArray()))
     }
 
     fun load(ctx: Context): String? {

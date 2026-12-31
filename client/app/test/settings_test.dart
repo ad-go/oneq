@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oneq_app/controller.dart';
+import 'package:oneq_app/core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const ca = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n';
@@ -28,53 +29,60 @@ void main() {
   });
   tearDown(() => tmp.deleteSync(recursive: true));
 
-  test('export leaves secrets out by default and import restores the settings', () async {
+  // real cryptography: oneq_core must be loadable (put client/target/release on PATH)
+  test('the export is encrypted and importing it restores settings and password', () async {
     final a = sample();
     final text = await a.exportJson();
     expect(text.contains('secret-pw'), isFalse);
-    final j = jsonDecode(text) as Map<String, dynamic>;
-    expect(j.containsKey('password'), isFalse);
-    expect(j.containsKey('node_key'), isFalse);
+    expect(text.contains('example.org'), isFalse);
+    expect(jsonDecode(text)['format'], 'oneq-settings-enc');
     final b = OneqController();
-    final msg = await b.importJson(text);
-    expect(msg, 'Imported: settings.');
+    final msg = await b.importJson(text, 'secret-pw');
+    expect(msg, contains('password'));
+    expect(b.password, 'secret-pw');
     expect(b.settings.relayList, ['https://r1.example.org:8443', 'https://r2.example.org']);
     expect((b.settings.community, b.settings.user, b.settings.name, b.settings.forceRelay), ('lan', 'alice', 'laptop', true));
     expect(b.settings.ca, ca);
-    expect(b.password, '');
     expect((await SharedPreferences.getInstance()).getString('community'), 'lan'); // persisted
   });
 
-  test('password and node key are exported only when asked, and the old key is kept as .bak', () async {
+  test('the node key is exported only when asked, and the old key is kept as .bak', () async {
     final key = base64Encode(List<int>.generate(32 + 2400, (i) => i % 251));
     final src = File('${tmp.path}/src.key')..writeAsStringSync('$key\n');
     final a = sample()..keyFileOverride = src.path;
-    final text = await a.exportJson(withPassword: true, withKey: true);
-    expect(jsonDecode(text)['password'], 'secret-pw');
+    final text = await a.exportJson(withKey: true);
     final dst = File('${tmp.path}/sub/dst.key');
     dst.parent.createSync();
     dst.writeAsStringSync('old\n');
     final b = OneqController()..keyFileOverride = dst.path;
-    final msg = await b.importJson(text);
-    expect(msg, contains('password'));
-    expect(msg, contains('node key'));
-    expect(b.password, 'secret-pw');
-    expect(dst.readAsStringSync().trim(), key);
+    expect(await b.importJson(text, 'secret-pw'), contains('node key'));
+    expect(dst.readAsStringSync(), startsWith('oneqseal1:'));
+    expect(await OneqCore.secretRead(dst.path), key);
     expect(File('${dst.path}.bak').readAsStringSync().trim(), 'old');
+  });
+
+  test('no export without a password, no import of a plain or wrongly keyed file', () async {
+    final noPw = sample()..password = '';
+    await expectLater(noPw.exportJson(), throwsFormatException);
+    final text = await sample().exportJson();
+    final b = OneqController();
+    await expectLater(b.importJson(text, 'other-password'), throwsFormatException);
+    await expectLater(b.importJson('{"format":"oneq-settings","version":1,"settings":{}}', 'secret-pw'), throwsFormatException);
+    expect(b.settings.community, '');
   });
 
   test('bad files are refused with a clear message and change nothing', () async {
     final b = sample();
     Future<String> err(String t) async {
       try {
-        await b.importJson(t);
+        await b.importJson(await OneqCore.settingsCrypt('secret-pw', t, encrypt: true), 'secret-pw');
       } on FormatException catch (e) {
         return e.message;
       }
       return 'ACCEPTED';
     }
 
-    final good = jsonDecode(await sample().exportJson()) as Map<String, dynamic>;
+    final good = jsonDecode(await OneqCore.settingsCrypt('secret-pw', await sample().exportJson(), encrypt: false)) as Map<String, dynamic>;
     Map<String, dynamic> with_(void Function(Map<String, dynamic>) f) {
       final m = jsonDecode(jsonEncode(good)) as Map<String, dynamic>;
       f(m);

@@ -64,8 +64,7 @@ pub struct Prepared {
 pub fn load_or_create_identity(path: &str) -> Result<Identity> {
     let p = Path::new(path);
     if p.exists() {
-        let txt = std::fs::read_to_string(p).with_context(|| format!("read {path}"))?;
-        let raw = base64_decode(txt.trim())?;
+        let raw = base64_decode(&crate::atrest::read(p)?)?;
         return Identity::from_bytes(&raw);
     }
     let id = Identity::generate()?;
@@ -74,7 +73,7 @@ pub fn load_or_create_identity(path: &str) -> Result<Identity> {
             std::fs::create_dir_all(dir)?;
         }
     }
-    write_private(p, &base64_encode(&id.to_bytes()?))?;
+    crate::atrest::write(p, &base64_encode(&id.to_bytes()?))?;
     Ok(id)
 }
 
@@ -86,22 +85,6 @@ fn base64_encode(b: &[u8]) -> String {
 fn base64_decode(s: &str) -> Result<Vec<u8>> {
     use base64::Engine as _;
     Ok(base64::engine::general_purpose::STANDARD.decode(s)?)
-}
-
-fn write_private(p: &Path, text: &str) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(p)?;
-        f.write_all(text.as_bytes())?;
-        f.write_all(b"\n")?;
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(p, format!("{text}\n"))?; // per-user profile directory; NTFS ACLs inherit from it
-    }
-    Ok(())
 }
 
 /// Log in and join once: this gives the address, MAC and MTU the TUN device needs. Call [`run`] afterwards.

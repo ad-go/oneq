@@ -92,10 +92,14 @@ impl ServiceConfig {
     }
 
     pub fn to_config(&self) -> Result<Config> {
-        let password = std::fs::read_to_string(&self.password_file)
-            .with_context(|| format!("read the password file {}", self.password_file))?
-            .trim()
-            .to_string();
+        let pw = Path::new(&self.password_file);
+        // only the service's own file is sealed in place; a file the user keeps elsewhere is left as it is
+        let password = if pw.starts_with(service_dir()) {
+            crate::atrest::read(pw)
+        } else {
+            std::fs::read_to_string(pw).map_err(Into::into).and_then(|t| crate::atrest::open(&t))
+        }
+        .with_context(|| format!("read the password file {}", self.password_file))?;
         let ca_pem = match &self.cafile {
             Some(f) if !f.is_empty() => Some(std::fs::read(f).with_context(|| format!("read the CA file {f}"))?),
             _ => None,
@@ -232,7 +236,7 @@ pub fn write_install_files(c: &Config, ifname: &str, wintun: Option<String>) -> 
     let dir = service_dir();
     std::fs::create_dir_all(&dir)?;
     let pass = dir.join("client.pass");
-    std::fs::write(&pass, &c.password)?;
+    crate::atrest::write(&pass, &c.password)?;
     restrict(&pass)?;
     let cafile = match &c.ca_pem {
         Some(pem) => {
@@ -245,7 +249,9 @@ pub fn write_install_files(c: &Config, ifname: &str, wintun: Option<String>) -> 
     let key = dir.join("client.key");
     // the key of the interactive user (CLI, imported settings) is the node's identity: same address as before
     if Path::new(&c.key_file).exists() && Path::new(&c.key_file) != key.as_path() {
-        std::fs::copy(&c.key_file, &key)?;
+        // re-sealed for the service: the user's copy can only be opened by that user
+        let k = crate::atrest::open(&std::fs::read_to_string(&c.key_file)?)?;
+        crate::atrest::write(&key, &k)?;
     }
     if key.exists() {
         restrict(&key)?;

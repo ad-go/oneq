@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -325,21 +326,32 @@ def _key_file():
     return str(pathlib.Path.home() / ".config/oneq/node.key")
 
 
-def build_export_json(settings, password="", with_password=False, with_key=False):
-    payload = {"format": "oneq-settings", "version": 1, "settings": settings.to_api_dict()}
-    if with_password and password:
-        payload["password"] = password
+def _crypt(command, password, text):
+    """The password goes to `oneqclient` on stdin, never on a command line."""
+    exe = shutil.which("oneqclient") or "/usr/local/bin/oneqclient"
+    r = subprocess.run([exe, command], input=f"{password}\n{text}", capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise ValueError(r.stderr.strip().removeprefix("Error: ") or "oneqclient failed")
+    return r.stdout.strip()
+
+
+def build_export_json(settings, password, with_key=False):
+    """Always encrypted with the user's password, which is also stored inside."""
+    payload = {"format": "oneq-settings", "version": 1, "settings": settings.to_api_dict(), "password": password}
     if with_key:
         try:
-            payload["node_key"] = pathlib.Path(_key_file()).read_text().strip()
+            exe = shutil.which("oneqclient") or "/usr/local/bin/oneqclient"
+            r = subprocess.run([exe, "storage-read", _key_file()], capture_output=True, text=True, timeout=10)
+            if r.returncode == 0:
+                payload["node_key"] = r.stdout.strip()
         except OSError:
             pass
-    return json.dumps(payload, indent=2)
+    return _crypt("settings-encrypt", password, json.dumps(payload))
 
 
-def import_json(text, settings):
+def import_json(text, settings, passphrase):
     try:
-        j = json.loads(text)
+        j = json.loads(_crypt("settings-decrypt", passphrase, text))
     except json.JSONDecodeError as e:
         raise ValueError(f"Not valid JSON: {e}")
     if j.get("format") != "oneq-settings":
@@ -389,7 +401,6 @@ class SettingsWindow(Gtk.Window):
         self._password_val = password
         self._snap = snap
         self._on_saved = on_saved
-        self._with_password = False
         self._with_key = False
         # In SVC mode fields are read-only (config owned by root)
         self._readonly = (mode == MODE_SVC)
@@ -485,14 +496,12 @@ class SettingsWindow(Gtk.Window):
 
         # ── Export / import ──
         self._section(body, "Export and import")
-        desc = Gtk.Label(label="Settings are exported as a JSON file. Secrets are left out unless you tick them.")
+        desc = Gtk.Label(label="The exported file is encrypted with your account password and contains it. Importing asks for the same password.")
         desc.set_halign(Gtk.Align.START)
         desc.set_line_wrap(True)
         desc.set_margin_bottom(6)
         body.pack_start(desc, False, False, 0)
 
-        self._chk_password = self._checkbox(body, "Include the password (plain text)", False)
-        self._chk_password.connect("toggled", lambda w: setattr(self, "_with_password", w.get_active()))
         self._chk_key = self._checkbox(body, "Include this device's node key (keeps its address; moves the identity)", False)
         self._chk_key.connect("toggled", lambda w: setattr(self, "_with_key", w.get_active()))
 
@@ -715,35 +724,32 @@ class SettingsWindow(Gtk.Window):
         _thread(_do)
 
     def _export_text(self):
+        """None when the file cannot be produced (the reason is shown)."""
         self._read_form()
-        return build_export_json(self._settings, self._password_val,
-                                  with_password=self._with_password, with_key=self._with_key)
+        try:
+            return build_export_json(self._settings, self._password_val, with_key=self._with_key)
+        except Exception as e:
+            self._say(f"Export failed: {e}", error=True)
+            return None
 
-    def _confirm_secrets(self):
-        if not self._with_password and not self._with_key:
-            return True
-        parts = []
-        if self._with_password:
-            parts.append("your password in plain text")
-        if self._with_key:
-            parts.append("this device's node key")
-        dlg = Gtk.MessageDialog(transient_for=self, modal=True,
-                                message_type=Gtk.MessageType.WARNING,
-                                buttons=Gtk.ButtonsType.NONE,
-                                text="The file will contain secrets")
-        dlg.format_secondary_text(
-            f"The exported file will contain {' and '.join(parts)}. "
-            "Anyone who gets the file can use it to join your network.")
-        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        dlg.add_button("Export anyway", Gtk.ResponseType.OK)
-        resp = dlg.run()
+    def _ask_password(self):
+        dlg = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                buttons=Gtk.ButtonsType.OK_CANCEL, text="Password the file was encrypted with")
+        entry = Gtk.Entry()
+        entry.set_visibility(False)
+        entry.set_activates_default(True)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        dlg.get_content_area().pack_start(entry, False, False, 6)
+        entry.show()
+        ok = dlg.run() == Gtk.ResponseType.OK
+        value = entry.get_text()
         dlg.destroy()
-        return resp == Gtk.ResponseType.OK
+        return value if ok else None
 
     def _export_file(self, _=None):
-        if not self._confirm_secrets():
-            return
         text = self._export_text()
+        if text is None:
+            return
         dlg = Gtk.FileChooserDialog(title="Export settings", transient_for=self,
                                      action=Gtk.FileChooserAction.SAVE)
         dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
@@ -763,17 +769,21 @@ class SettingsWindow(Gtk.Window):
         dlg.destroy()
 
     def _export_clipboard(self, _=None):
-        if not self._confirm_secrets():
-            return
         text = self._export_text()
+        if text is None:
+            return
         clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
         clip.set_text(text, -1)
         clip.store()
         self._say("Copied to the clipboard.")
 
     def _import_text(self, text):
+        self._read_form()
+        passphrase = self._password_val or self._ask_password()
+        if passphrase is None:
+            return
         try:
-            pw, msg = import_json(text, self._settings)
+            pw, msg = import_json(text, self._settings, passphrase)
             if pw:
                 self._password_val = pw
             self._fill_form()

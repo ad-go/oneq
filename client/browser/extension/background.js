@@ -196,6 +196,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     })();
     return true;
   }
+  if (msg && msg.type === 'native-decrypt') {
+    nativeCall('decrypt_settings', { text: msg.text, passphrase: msg.passphrase }).then(r => reply({ ok: !!(r && r.ok), text: r && r.text, error: r && r.error }));
+    return true;
+  }
   if (msg && msg.type === 'set') {
     chrome.storage.local.set(msg.values).then(() => state()).then(reply);
     return true;

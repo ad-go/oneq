@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -70,6 +72,7 @@ class OneqVpnService : VpnService() {
     }
 
     private fun loop(cfg: String) {
+        ConfigStore.provideStorageKey(this)
         var wait = 5000L
         while (!stopping) {
             if (NativeCore.prepare(cfg) != 0) {
@@ -97,6 +100,7 @@ class OneqVpnService : VpnService() {
             }
             // supervise: leave when asked to stop, when the engine reports an error or when the routed networks change
             var rerouted = false
+            val socks = JSONObject(cfg)
             while (!stopping) {
                 val s = try { JSONObject(NativeCore.status()) } catch (e: Exception) { null }
                 if (s != null) {
@@ -107,7 +111,7 @@ class OneqVpnService : VpnService() {
                         lastError = s.optString("message")
                         break
                     }
-                    notify("${s.optString("ip")} · $up peer${if (up == 1) "" else "s"} connected")
+                    notify("${s.optString("ip")} · $up peer${if (up == 1) "" else "s"} connected${hotspotProxy(socks)}")
                     // the VPN interface only carries the networks it was built with: build it again when the list changes
                     if (routeNets(s) != nets) {
                         rerouted = true
@@ -116,6 +120,7 @@ class OneqVpnService : VpnService() {
                 }
                 if (!sleep(3000)) break
             }
+            NativeCore.hotspotProxy("")
             NativeCore.stop()
             if (rerouted) continue
             if (!stopping && !sleep(wait)) break
@@ -123,6 +128,39 @@ class OneqVpnService : VpnService() {
         NativeCore.stop()
         running = false
         if (stopping) stopSelfDelayed()
+    }
+
+    /**
+     * The address of this phone on its own Wi-Fi hotspot, or null when the hotspot is off. There is no public API for
+     * it: it is a Wi-Fi interface with a private address that is not a network the phone is connected to.
+     */
+    private fun hotspotAddress(): Pair<String, Int>? = try {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        val connected = cm.allNetworks
+            .filter { cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true }
+            .mapNotNull { cm.getLinkProperties(it)?.interfaceName }
+            .toSet()
+        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { it.isUp && !it.isLoopback && it.name !in connected && Regex("(swlan|softap|ap|wlan)\\d+").matches(it.name) }
+            .flatMap { it.interfaceAddresses }
+            .firstOrNull { it.address is Inet4Address && it.address.isSiteLocalAddress }
+            ?.let { Pair(it.address.hostAddress!!, it.networkPrefixLength.toInt()) }
+    } catch (e: Exception) { null }
+
+    /** Keeps the SOCKS5 server on the hotspot address in step with the hotspot; returns what to add to the notification. */
+    private fun hotspotProxy(cfg: JSONObject): String {
+        val password = cfg.optString("socks_password")
+        val at = if (password.isEmpty()) null else hotspotAddress()
+        if (at == null) {
+            NativeCore.hotspotProxy("")
+            return ""
+        }
+        val error = NativeCore.hotspotProxy(
+            JSONObject().put("bind", "${at.first}:1080").put("prefix", at.second)
+                .put("user", cfg.optString("socks_user")).put("password", password).toString()
+        )
+        return if (error.isEmpty()) " · SOCKS5 ${at.first}:1080" else " · SOCKS5 failed: $error"
     }
 
     private fun sleep(ms: Long): Boolean {

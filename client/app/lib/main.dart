@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'controller.dart';
 import 'core.dart';
+import 'egress.dart';
 import 'settings_page.dart';
 import 'update_banner.dart';
 
@@ -357,6 +358,11 @@ class _HomePageState extends State<HomePage> {
                 selected: c.settings.exitNode,
                 onChanged: (v) { setState(() { c.settings.exitNode = v; c.exitAutoSelected = false; }); c.save(); },
               ),
+              if (c.egress != null) ...[
+                const SizedBox(height: 8),
+                Text('Exit address', style: Theme.of(context).textTheme.titleMedium),
+                EgressSelector(egress: c.egress!, onChanged: c.selectEgress),
+              ],
             ],
             if (s.announcedRoutes.isNotEmpty) ...[
               const SizedBox(height: 8),

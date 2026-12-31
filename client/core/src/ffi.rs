@@ -218,6 +218,50 @@ pub extern "C" fn oneq_update_download_json(dir: *const c_char) -> *mut c_char {
     to_c(s)
 }
 
+fn text_result(r: anyhow::Result<String>) -> *mut c_char {
+    to_c(match r {
+        Ok(t) => serde_json::json!({"ok": true, "text": t}),
+        Err(e) => serde_json::json!({"ok": false, "error": format!("{e:#}")}),
+    }
+    .to_string())
+}
+
+/// Encrypts a settings file with the user's password: `{"ok":true,"text"}` or `{"ok":false,"error"}`. Free with `oneq_free_string`.
+#[no_mangle]
+pub extern "C" fn oneq_settings_encrypt_json(pass: *const c_char, text: *const c_char) -> *mut c_char {
+    text_result(match (cstr(pass), cstr(text)) {
+        (Some(p), Some(t)) => crate::settingsenc::encrypt(&p, &t),
+        _ => Err(anyhow::anyhow!("missing input")),
+    })
+}
+
+/// The reverse of `oneq_settings_encrypt_json`, same result shape.
+#[no_mangle]
+pub extern "C" fn oneq_settings_decrypt_json(pass: *const c_char, text: *const c_char) -> *mut c_char {
+    text_result(match (cstr(pass), cstr(text)) {
+        (Some(p), Some(t)) => crate::settingsenc::decrypt(&p, &t),
+        _ => Err(anyhow::anyhow!("missing input")),
+    })
+}
+
+/// Reads a secret file of the app (sealing it if it is still plain): `{"ok":true,"text"}`. Free with `oneq_free_string`.
+#[no_mangle]
+pub extern "C" fn oneq_secret_read_json(path: *const c_char) -> *mut c_char {
+    text_result(match cstr(path) {
+        Some(p) => crate::atrest::read(std::path::Path::new(&p)),
+        None => Err(anyhow::anyhow!("missing input")),
+    })
+}
+
+/// Writes a secret file sealed: `{"ok":true,"text":""}`. Free with `oneq_free_string`.
+#[no_mangle]
+pub extern "C" fn oneq_secret_write_json(path: *const c_char, text: *const c_char) -> *mut c_char {
+    text_result(match (cstr(path), cstr(text)) {
+        (Some(p), Some(t)) => crate::atrest::write(std::path::Path::new(&p), &t).map(|_| String::new()),
+        _ => Err(anyhow::anyhow!("missing input")),
+    })
+}
+
 /// Text of the last failure of `oneq_prepare`/`oneq_run`.
 #[no_mangle]
 pub extern "C" fn oneq_last_error() -> *mut c_char {
@@ -251,6 +295,32 @@ mod jni_api {
         let Ok(s) = env.get_string(&cfg) else { return -1 };
         let Ok(c) = CString::new(String::from(s)) else { return -1 };
         oneq_prepare(c.as_ptr())
+    }
+
+    /// 32 bytes, base64: the key `atrest` uses for the node key file.
+    #[no_mangle]
+    pub extern "system" fn Java_ro_u1q_oneq_oneq_1app_NativeCore_setStorageKey(mut env: JNIEnv, _c: JClass, key: JString) {
+        use base64::Engine as _;
+        let Ok(s) = env.get_string(&key) else { return };
+        if let Ok(Ok(k)) = base64::engine::general_purpose::STANDARD.decode(String::from(s)).map(<[u8; 32]>::try_from) {
+            crate::atrest::set_app_key(k);
+        }
+    }
+
+    /// Starts, keeps or (empty string) stops the hotspot SOCKS5 server; returns the error, empty when fine.
+    #[no_mangle]
+    pub extern "system" fn Java_ro_u1q_oneq_oneq_1app_NativeCore_hotspotProxy(mut env: JNIEnv, _c: JClass, options: JString) -> jstring {
+        let o: String = env.get_string(&options).map(String::from).unwrap_or_default();
+        let routed = std::sync::Arc::new(|| {
+            let g = state().lock().unwrap();
+            let nets = g.as_ref().map(|s| s.status.snapshot().route_nets).unwrap_or_default();
+            nets.iter()
+                .filter_map(|n| n.split_once('/'))
+                .filter_map(|(ip, p)| Some(crate::socks::Subnet { ip: ip.parse().ok()?, prefix: p.parse().ok()? }))
+                .collect()
+        });
+        let error = crate::hotspot::configure(&o, routed).err().map(|e| format!("{e:#}")).unwrap_or_default();
+        env.new_string(error).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]

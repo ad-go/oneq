@@ -11,4 +11,6 @@ object NativeCore {
     external fun stop()
     external fun status(): String
     external fun lastError(): String
+    external fun setStorageKey(base64: String)
+    external fun hotspotProxy(options: String): String
 }

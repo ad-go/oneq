@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::{svc, update};
+use crate::{settingsenc, svc, update};
 
 const PAGE: &str = include_str!("ui.html");
 const MAX_BODY: usize = 1024 * 1024;
@@ -104,21 +104,20 @@ fn save_settings(c: &UiConfig, s: &Value) -> Result<()> {
     Ok(())
 }
 
-fn export(c: &UiConfig, settings: &Value, password: Option<&str>, with_key: bool) -> Result<String> {
-    let mut m = json!({"format": "oneq-settings", "version": 1, "settings": settings});
-    if let Some(p) = password.filter(|p| !p.is_empty()) {
-        m["password"] = json!(p);
-    }
+/// The file is always encrypted with `password`, which is also stored inside it.
+fn export(c: &UiConfig, settings: &Value, password: &str, with_key: bool) -> Result<String> {
+    let mut m = json!({"format": "oneq-settings", "version": 1, "settings": settings, "password": password});
     if with_key {
-        let k = std::fs::read_to_string(c.key_file()).map_err(|_| anyhow!("this device has no node key of its own yet (the service keeps its key where only administrators can read it)"))?;
+        let k = std::fs::read_to_string(c.key_file()).map_err(anyhow::Error::from).and_then(|t| crate::atrest::open(&t)).map_err(|_| anyhow!("this device has no node key of its own yet (the service keeps its key where only administrators can read it)"))?;
         m["node_key"] = json!(k.trim());
     }
-    Ok(serde_json::to_string_pretty(&m)?)
+    settingsenc::encrypt(password, &m.to_string())
 }
 
 /// Returns (message, settings, password).
-fn import(c: &UiConfig, text: &str) -> Result<(String, Value, Option<String>)> {
-    let m: Value = serde_json::from_str(text).map_err(|_| anyhow!("Not a JSON file."))?;
+fn import(c: &UiConfig, text: &str, passphrase: &str) -> Result<(String, Value, Option<String>)> {
+    let plain = settingsenc::decrypt(passphrase, text)?;
+    let m: Value = serde_json::from_str(&plain).map_err(|_| anyhow!("Not a JSON file."))?;
     if m["format"] != "oneq-settings" {
         bail!("Not a oneq settings file.");
     }
@@ -146,7 +145,7 @@ fn import(c: &UiConfig, text: &str) -> Result<(String, Value, Option<String>)> {
         if f.exists() {
             std::fs::rename(&f, f.with_extension("key.bak"))?;
         }
-        std::fs::write(&f, format!("{k}\n"))?;
+        crate::atrest::write(&f, &k)?;
         parts.push("node key (the old one was kept as client.key.bak; reconnect to apply it)".into());
     }
     save_settings(c, &s)?;
@@ -444,11 +443,11 @@ async fn handle(mut s: TcpStream, token: Arc<String>, cfg: Arc<UiConfig>, port: 
         }
         ("POST", "api/export") => {
             let r = validate_settings(&body["settings"])
-                .and_then(|st| export(&cfg, &st, body["password"].as_str().filter(|_| body["with_password"] == true), body["with_key"] == true));
+                .and_then(|st| export(&cfg, &st, body["password"].as_str().unwrap_or(""), body["with_key"] == true));
             json_reply(&mut s, r.map(|t| json!({"text": t}))).await
         }
         ("POST", "api/import") => {
-            let r = import(&cfg, body["text"].as_str().unwrap_or(""));
+            let r = import(&cfg, body["text"].as_str().unwrap_or(""), body["passphrase"].as_str().unwrap_or(""));
             json_reply(&mut s, r.map(|(m, st, pw)| json!({"message": m, "settings": st, "password": pw}))).await
         }
         _ => respond(&mut s, 404, "text/plain", b"not found").await,
@@ -531,32 +530,36 @@ mod tests {
     }
 
     #[test]
-    fn export_import_roundtrip_with_secrets_only_on_request() {
+    fn export_is_encrypted_and_import_needs_the_password() {
         let a = cfg("a");
         let key = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 32 + 2400]);
         std::fs::create_dir_all(&a.user_dir).unwrap();
         std::fs::write(a.key_file(), format!("{key}\n")).unwrap();
         let s = validate_settings(&good()).unwrap();
-        let plain = export(&a, &s, None, false).unwrap();
-        assert!(!plain.contains("password") && !plain.contains("node_key"));
-        let full = export(&a, &s, Some("pw!"), true).unwrap();
+        assert!(export(&a, &s, "", false).is_err());
+        let full = export(&a, &s, "long password", true).unwrap();
+        assert!(!full.contains("password") && !full.contains("node_key") && !full.contains(&key[..16]));
         let b = cfg("b");
         std::fs::create_dir_all(&b.user_dir).unwrap();
         std::fs::write(b.key_file(), "old\n").unwrap();
-        let (msg, st, pw) = import(&b, &full).unwrap();
+        let (msg, st, pw) = import(&b, &full, "long password").unwrap();
         assert!(msg.contains("node key") && msg.contains("password"));
-        assert_eq!((st, pw.as_deref()), (s.clone(), Some("pw!")));
-        assert_eq!(std::fs::read_to_string(b.key_file()).unwrap().trim(), key);
+        assert_eq!((st, pw.as_deref()), (s.clone(), Some("long password")));
+        assert_eq!(crate::atrest::read(&b.key_file()).unwrap(), key);
+        assert!(crate::atrest::is_sealed(&std::fs::read_to_string(b.key_file()).unwrap()));
         assert_eq!(std::fs::read_to_string(b.user_dir.join("client.key.bak")).unwrap().trim(), "old");
         assert_eq!(load_settings(&b), s); // persisted
-        // bad files change nothing
+        // bad files change nothing: not encrypted, wrong password, bad content inside a good envelope
         let c = cfg("c");
+        assert!(import(&c, r#"{"format":"oneq-settings","version":1,"settings":{}}"#, "long password").is_err());
+        assert!(import(&c, &full, "another password").is_err());
         for t in ["nope", r#"{"format":"x"}"#, r#"{"format":"oneq-settings","version":2}"#] {
-            assert!(import(&c, t).is_err());
+            assert!(import(&c, &settingsenc::encrypt("long password", t).unwrap(), "long password").is_err());
         }
-        let mut m: Value = serde_json::from_str(&full).unwrap();
+        let mut m: Value = serde_json::from_str(&settingsenc::decrypt("long password", &full).unwrap()).unwrap();
         m["node_key"] = json!("AAAA");
-        assert!(import(&c, &m.to_string()).is_err());
+        let bad = settingsenc::encrypt("long password", &m.to_string()).unwrap();
+        assert!(import(&c, &bad, "long password").is_err());
         assert!(!c.settings_file().exists() && !c.key_file().exists());
     }
 

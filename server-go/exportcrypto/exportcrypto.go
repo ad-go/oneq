@@ -1,7 +1,5 @@
 // Package exportcrypto encrypts a node's client-install settings for the admin page's "download"
-// button: AES-256-GCM with a key derived from an operator-chosen passphrase via scrypt (same KDF
-// and cost as the account password hash in ../auth.go, so a weak passphrase is already as hard to
-// brute-force as a weak account password would be). The envelope is self-contained (salt, scrypt
+// button: AES-256-GCM with a key derived from an operator-chosen passphrase via Argon2id (Argon2id, 64 MiB and 3 passes). The envelope is self-contained (salt, derivation
 // cost, nonce and ciphertext all travel together) so decrypt-export/main.go needs only the
 // passphrase, not anything else from the relay.
 package exportcrypto
@@ -15,31 +13,41 @@ import (
 	"errors"
 	"fmt"
 
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/scrypt"
 )
 
 const (
-	scryptN    = 1 << 15
-	scryptR    = 8
-	scryptP    = 1
 	saltLen    = 16
 	Format     = "oneq-settings-enc"
-	FormatVer  = 1
+	FormatVer  = 2
+	argonKiB   = 64 * 1024
+	argonT     = 3
 	MinPassLen = 8
 )
 
-// Envelope is the on-disk/on-wire shape: everything decrypt needs, nothing it doesn't.
+// Envelope is the on-disk/on-wire shape: everything decrypt needs, nothing it doesn't. Version 2
+// (Argon2id) is written; version 1 (scrypt) is still read.
 type Envelope struct {
 	Format  string `json:"format"`
 	Version int    `json:"version"`
-	N       int    `json:"scrypt_n"`
-	R       int    `json:"scrypt_r"`
-	P       int    `json:"scrypt_p"`
+	N       int    `json:"scrypt_n,omitempty"`
+	R       int    `json:"scrypt_r,omitempty"`
+	P       int    `json:"scrypt_p,omitempty"`
+	ArgonM  uint32 `json:"argon2_m_kib,omitempty"`
+	ArgonT  uint32 `json:"argon2_t,omitempty"`
 	Blob    string `json:"blob"` // base64(salt(16) || nonce(12) || ciphertext+tag)
 }
 
-func deriveKey(passphrase string, salt []byte, n, r, p int) ([]byte, error) {
-	return scrypt.Key([]byte(passphrase), salt, n, r, p, 32)
+// deriveKey bounds the parameters, which come from the file.
+func deriveKey(passphrase string, salt []byte, env Envelope) ([]byte, error) {
+	switch {
+	case env.Version == 1 && env.N >= 1<<14 && env.N <= 1<<18 && env.R == 8 && env.P == 1:
+		return scrypt.Key([]byte(passphrase), salt, env.N, env.R, env.P, 32)
+	case env.Version == 2 && env.ArgonM >= 19*1024 && env.ArgonM <= 256*1024 && env.ArgonT >= 1 && env.ArgonT <= 8:
+		return argon2.IDKey([]byte(passphrase), salt, env.ArgonT, env.ArgonM, 1, 32), nil
+	}
+	return nil, errors.New("unsupported version or key derivation parameters")
 }
 
 // Encrypt returns the marshaled Envelope JSON for plaintext, encrypted under passphrase.
@@ -51,7 +59,8 @@ func Encrypt(passphrase string, plaintext []byte) ([]byte, error) {
 	if _, err := cryptorand.Read(salt); err != nil {
 		return nil, err
 	}
-	key, err := deriveKey(passphrase, salt, scryptN, scryptR, scryptP)
+	env := Envelope{Format: Format, Version: FormatVer, ArgonM: argonKiB, ArgonT: argonT}
+	key, err := deriveKey(passphrase, salt, env)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +78,7 @@ func Encrypt(passphrase string, plaintext []byte) ([]byte, error) {
 	}
 	ct := gcm.Seal(nil, nonce, plaintext, nil)
 	blob := append(append([]byte{}, salt...), append(nonce, ct...)...)
-	env := Envelope{Format: Format, Version: FormatVer, N: scryptN, R: scryptR, P: scryptP, Blob: base64.StdEncoding.EncodeToString(blob)}
+	env.Blob = base64.StdEncoding.EncodeToString(blob)
 	return json.Marshal(env)
 }
 
@@ -91,7 +100,7 @@ func Decrypt(passphrase string, envelopeJSON []byte) ([]byte, error) {
 		return nil, errors.New("truncated export file")
 	}
 	salt := blob[:saltLen]
-	key, err := deriveKey(passphrase, salt, env.N, env.R, env.P)
+	key, err := deriveKey(passphrase, salt, env)
 	if err != nil {
 		return nil, err
 	}

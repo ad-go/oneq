@@ -164,6 +164,59 @@ class OneqCore {
         }
       });
 
+  /// Encrypts ([encrypt]) or decrypts a settings file with the user's password; throws [FormatException] with the reason.
+  static Future<String> settingsCrypt(String password, String text, {required bool encrypt}) async {
+    final r = await Isolate.run(() {
+      final lib = _open();
+      final f = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
+          Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(encrypt ? 'oneq_settings_encrypt_json' : 'oneq_settings_decrypt_json');
+      final p = password.toNativeUtf8();
+      final t = text.toNativeUtf8();
+      try {
+        return jsonDecode(_takeString(lib, f(p, t))) as Map<String, dynamic>;
+      } finally {
+        malloc.free(p);
+        malloc.free(t);
+      }
+    });
+    if (r['ok'] != true) throw FormatException('${r['error']}');
+    return r['text'] as String;
+  }
+
+  /// A secret file of the app (the node key), sealed on disk; see core/src/atrest.rs.
+  static Future<String> secretRead(String path) => _textCall(() {
+        final lib = _open();
+        final f = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>), Pointer<Utf8> Function(Pointer<Utf8>)>('oneq_secret_read_json');
+        final p = path.toNativeUtf8();
+        try {
+          return jsonDecode(_takeString(lib, f(p))) as Map<String, dynamic>;
+        } finally {
+          malloc.free(p);
+        }
+      });
+
+  static Future<void> secretWrite(String path, String text) async {
+    await _textCall(() {
+      final lib = _open();
+      final f = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
+          Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>('oneq_secret_write_json');
+      final p = path.toNativeUtf8();
+      final t = text.toNativeUtf8();
+      try {
+        return jsonDecode(_takeString(lib, f(p, t))) as Map<String, dynamic>;
+      } finally {
+        malloc.free(p);
+        malloc.free(t);
+      }
+    });
+  }
+
+  static Future<String> _textCall(Map<String, dynamic> Function() call) async {
+    final r = await Isolate.run(call);
+    if (r['ok'] != true) throw FormatException('${r['error']}');
+    return r['text'] as String;
+  }
+
   /// Download + SHA-256 verification of the installer for this platform into [dir].
   static Future<DownloadResult> updateDownload(String dir) => Isolate.run(() {
         try {

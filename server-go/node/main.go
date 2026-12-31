@@ -12,6 +12,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"flag"
@@ -89,6 +90,10 @@ func main() {
 
 	manageNAT := flag.Bool("manage-nat", false, "apply real Linux iptables NAT/forwarding for this node's own exit-node/routed-network duties as the admin page's control push or the registry says they should be (relay mode, Linux only; see node/nat_linux.go). Off by default: a host already running its own gateway setup (e.g. the project's manual oneq-gateway script) should not have a second, independent ruleset appear just from upgrading the binary — this has to be turned on deliberately per host.")
 
+	egress := flag.Bool("egress", false, "exit nodes with several uplinks: let members pick one, over HTTP on this node's mesh address (relay mode, Linux only; see egress.go)")
+	flag.IntVar(&egressPort, "egress-port", 8470, "TCP port of -egress on the mesh address")
+	flag.StringVar(&egressProbeURL, "egress-probe-url", "https://api.ipify.org", "service that answers with the caller's public address, used to list each uplink's addresses; empty: do not probe")
+
 	natcheck := flag.String("natcheck", "", "host:port of a relay's STUN service (its -stun-port): measure this machine's NAT and exit, without joining anything")
 	natcheckAltPort := flag.Int("natcheck-alt-port", 0, "the relay's alt STUN port (default: the -natcheck port + 1)")
 	natcheckChangePort := flag.Int("natcheck-change-port", 0, "the relay's change STUN port (default: the -natcheck port + 2)")
@@ -121,6 +126,12 @@ func main() {
 		} else if ov != nil {
 			log.Printf("using relay list from %s instead of -relay-url (set by a past control-channel push): %v", overridePath, ov)
 			urls = ov
+		}
+		if *egress {
+			if !egressSupported {
+				log.Fatal("-egress is only supported on Linux")
+			}
+			egressState = *keyFile + ".egress.json"
 		}
 		runRelayMode(me, urls, *community, *user, *passwordFile, *peerNodeID, *name, *ifname, *tunCIDR, *relayCAFile,
 			*deviceName, *serial, *exitCapable, routableNets, *manageNAT, overridePath)
@@ -188,6 +199,12 @@ func runDirectMode(me *Identity, peerAddr, peerPubFile, listen, ifname, tunCIDR 
 
 // --- via-relay mode: discovers and meshes with every other community member (mesh.go). ---
 
+// set by -egress*; egressState is empty when the feature is off
+var (
+	egressState, egressProbeURL string
+	egressPort                  int
+)
+
 func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFile, peerNodeID, name, ifname, tunCIDR, relayCAFile string,
 	deviceName, serial string, exitCapable bool, routableNets []string, manageNAT bool, relayOverridePath string) {
 	if user == "" || passwordFile == "" {
@@ -249,6 +266,11 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 		log.Fatalf("relay allocated a bad MAC %q: %v", reg.MAC, err)
 	}
 	dev := createAndConfigureTAP(ifname, reg.MAC, tunCIDR, mtu)
+	if egressState != "" {
+		if err := startEgress(context.Background(), tunCIDR, egressPort, egressState, egressProbeURL); err != nil {
+			log.Printf("egress: %v (continuing without egress selection)", err)
+		}
+	}
 
 	// opportunistic direct data path (mesh.go): only set up if the relay runs a STUN service to
 	// classify our own NAT against. Failure here is not fatal — relay mode works fine without it,

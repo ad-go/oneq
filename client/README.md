@@ -21,7 +21,7 @@ Only the oneq subnet is routed through the client, plus the networks of the rout
 The node is always a **background service** (Android foreground service, Windows service, macOS launchd daemon); every UI (Flutter app,
 `oneqclient ui`, the macOS menu-bar icon) only configures it, starts/stops it and watches it (`status.json` on desktop, the in-process core on Android).
 Closing the window or the app never drops the connection. Same settings everywhere (relays, community, user, name, CA, force relay, **Start at boot**, start hidden)
-and the same export/import file (`oneq-settings` v1, interchangeable between the Flutter apps and the web UI; secrets - password, node key - only when ticked).
+and the same export/import file (always encrypted with your account password: Argon2id + AES-256-GCM, format `oneq-settings-enc`, the same as the admin page download; it holds the settings and the password, plus the node key when ticked; importing asks for the password, and unencrypted files are refused).
 **Start at boot** is off by default: the service is installed but started by hand (`--no-autostart`: Windows start type manual, launchd without `RunAtLoad`, Android without the saved config);
 Disconnect stops it and keeps it installed. On Android the optional start at boot / Always-on VPN keeps the config encrypted with a key in the Android Keystore.
 
@@ -58,6 +58,12 @@ is up and a packet arrived within 45 s - and moves to the next one when it goes 
 gateway's NAT are not moved without a reason. The status (`status.json`, `routes`) lists each network with its preferred gateway and the backups.
 The apps have the switch "Use routed networks" (`accept_routes` in the settings file); the Mac menu-bar page has the same checkbox. On Android the VpnService owns the routes: the core lists the accepted
 networks (`route_nets` in the status) and the service adds them to the VPN interface, building it again when the list changes (a short interruption).
+
+### Exit address
+
+When the exit node in use offers several ways out (`oneqnode-go -egress`), the Flutter app lists every public address under the exit node and sends the choice to the node,
+which remembers it. `oneqclient exit-address` lists them for the running service (`*` marks the selected one) and `oneqclient exit-address eth1` picks one.
+There is no setting in the client's own configuration.
 
 ## NAT traversal in the clients
 
@@ -170,10 +176,10 @@ gateway role still needs a node that forwards packets (`deploy/oneq-gateway`, im
 
 ```sh
 adb install -r app-release.apk                # or copy the APK to the phone and open it (allow "install unknown apps" for the file manager)
-adb push oneq-settings.json /sdcard/Download/ # a settings file exported from another device (without the password)
+adb push oneq-settings.json /sdcard/Download/ # a settings file exported from another device (encrypted)
 ```
 
-On the phone: open **oneq** > Settings > **Import from file...** and pick the file (or fill in the form by hand), type the password, switch on **Use routed networks** if you need
+On the phone: open **oneq** > Settings > **Import from file...** and pick the file (or fill in the form by hand), type the password it was encrypted with, switch on **Use routed networks** if you need
 the gateway's networks, save, then press Connect and accept the system VPN request once. **Start at boot** keeps the settings, with the password, encrypted with a key in the
 Android Keystore, so the VPN can come up without opening the app (also used by "Always-on VPN"). Reinstalling the APK with `adb install -r` can reset the app's settings: import the file again.
 The APK in the repository build is signed with the debug key; replace it before distributing.
@@ -203,3 +209,17 @@ After a move or rename of the project directory run `flutter clean` before build
 - Wintun is not redistributable without WireGuard LLC's consent, so it is not in the repository.
 - No automatic reconnect after the relay accounts or the IP change: disconnect and connect again.
 - A Rust client cannot be a gateway for a routed network (it does not forward packets); use `oneqnode` on Linux (`deploy/oneq-gateway`).
+
+## Secrets on disk
+
+The password and the node key are stored encrypted: DPAPI on Windows, a Keystore-wrapped key on Android, and on macOS/Linux a key
+derived from the machine id (a copied file is useless elsewhere; it does not protect against someone who controls this machine).
+Older plain files are converted when first read. A client older than this cannot read them.
+
+## Android: SOCKS5 for hotspot devices
+
+Settings > **SOCKS5 proxy for hotspot devices** (with **Use routed networks** on), then switch the phone's hotspot on. A device on the hotspot uses
+`<address from the notification>:1080` with the shown user and password; only the routed LAN networks are reachable through it, e.g.
+`curl --proxy socks5h://oneq:PASSWORD@192.168.43.1:1080 http://192.168.16.1/`. Chrome and Firefox do not support SOCKS5 passwords, and the
+Wi-Fi proxy setting of Android and iOS takes HTTP proxies only: use a program that supports authenticated SOCKS5.
+

@@ -88,8 +88,7 @@
 
   <section>
     <h2>Export and import</h2>
-    <p class="muted">The exported file is the same format the oneq apps use. Secrets are left out unless you tick them.</p>
-    <div class="check"><input type="checkbox" id="x-pw"><label for="x-pw" style="margin:0;color:var(--fg);font-size:14px">Include the password (plain text)</label></div>
+    <p class="muted">The exported file is encrypted with your account password (type it above) and contains it. Importing asks for the same password.</p>
     <div class="check"><input type="checkbox" id="x-key"><label for="x-key" style="margin:0;color:var(--fg);font-size:14px">Include this device's node key (keeps its address; moves the identity)</label></div>
     <div class="row">
       <button id="export">Export to file</button>
@@ -153,9 +152,7 @@ $('stop').onclick = () => busy($('stop'), () => api('service', { action: 'stop' 
 $('start').onclick = () => busy($('start'), () => api('service', { action: 'start' }));
 $('uninstall').onclick = () => busy($('uninstall'), () => api('service', { action: 'uninstall' }));
 async function exported() {
-  const wp = $('x-pw').checked, wk = $('x-key').checked;
-  if ((wp || wk) && !confirm('The file will contain ' + [wp && 'your password in plain text', wk && "this device's node key"].filter(Boolean).join(' and ') + '. Anyone who gets it can join your network' + (wk ? ' as this device' : '') + '. Store it somewhere private.')) return null;
-  return (await api('export', { settings: settings(), with_password: wp, password: $('password').value, with_key: wk })).text;
+  return (await api('export', { settings: settings(), password: $('password').value, with_key: $('x-key').checked })).text;
 }
 $('export').onclick = () => busy($('export'), async () => {
   const t = await exported(); if (t === null) return { message: 'Cancelled.' };
@@ -163,7 +160,7 @@ $('export').onclick = () => busy($('export'), async () => {
   return { message: 'Exported (check your downloads).' };
 });
 $('copy').onclick = () => busy($('copy'), async () => { const t = await exported(); if (t === null) return { message: 'Cancelled.' }; await navigator.clipboard.writeText(t); return { message: 'Copied to the clipboard.' }; });
-async function importText(t) { const r = await api('import', { text: t }); fill(r.settings); if (r.password) $('password').value = r.password; return r; }
+async function importText(t) { const p = $('password').value || prompt('Password the file was encrypted with') || ''; const r = await api('import', { text: t, passphrase: p }); fill(r.settings); if (r.password) $('password').value = r.password; return r; }
 $('import-file').onclick = () => $('file').click();
 $('file').onchange = e => { const f = e.target.files[0]; if (!f) return; if (f.size > 1048576) return note('The file is too large to be a settings file.', true); f.text().then(t => busy($('import-file'), () => importText(t))); e.target.value = ''; };
 $('paste').onclick = () => busy($('paste'), async () => importText(await navigator.clipboard.readText()));

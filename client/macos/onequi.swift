@@ -106,40 +106,6 @@ final class OState {
     var updateBusy  = false
 }
 
-// MARK: - Export / Import helpers
-func buildExportJSON(state: OState, withPassword: Bool, withKey: Bool) -> String {
-    var m: [String:Any] = ["format": "oneq-settings", "version": 1, "settings": state.settings.toJSON()]
-    if withPassword && !state.password.isEmpty { m["password"] = state.password }
-    if withKey {
-        let kf = keyFilePath()
-        if let key = try? String(contentsOfFile: kf, encoding: .utf8) { m["node_key"] = key.trimmingCharacters(in: .whitespacesAndNewlines) }
-    }
-    if let data = try? JSONSerialization.data(withJSONObject: m, options: [.prettyPrinted]),
-       let s = String(data: data, encoding: .utf8) { return s }
-    return "{}"
-}
-
-func importJSON(_ text: String, state: OState) throws -> String {
-    guard let data = text.data(using: .utf8),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String:Any] else { throw NSError(domain: "import", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not a JSON file."]) }
-    guard obj["format"] as? String == "oneq-settings" else { throw NSError(domain: "import", code: 2, userInfo: [NSLocalizedDescriptionKey: "Not a oneq settings file."]) }
-    guard let sv = obj["version"] as? Int, sv == 1 else { throw NSError(domain: "import", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unsupported settings version."]) }
-    guard let sj = obj["settings"] as? [String:Any] else { throw NSError(domain: "import", code: 4, userInfo: [NSLocalizedDescriptionKey: "Missing settings."]) }
-    state.settings = OSettings.fromJSON(sj)
-    var parts = ["settings"]
-    if let pw = obj["password"] as? String, !pw.isEmpty { state.password = pw; parts.append("password (in memory only)") }
-    if let key = obj["node_key"] as? String, !key.isEmpty {
-        let kf = keyFilePath()
-        let dir = (kf as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let bakPath = kf + ".bak"
-        if FileManager.default.fileExists(atPath: kf) { try? FileManager.default.moveItem(atPath: kf, toPath: bakPath) }
-        try? (key + "\n").write(toFile: kf, atomically: true, encoding: .utf8)
-        parts.append("node key (old kept as client.key.bak)")
-    }
-    return "Imported: \(parts.joined(separator: ", "))."
-}
-
 func keyFilePath() -> String {
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     return "\(home)/.config/oneq/client.key"
@@ -165,7 +131,7 @@ final class SettingsVC: NSViewController {
     let noteLabel      = NSTextField(labelWithString: "")
 
     // export
-    let withPasswordChk = NSButton(); let withKeyChk = NSButton()
+    let withKeyChk = NSButton()
     let exportFileBtn   = NSButton(); let exportClipBtn = NSButton()
     let importFileBtn   = NSButton(); let importClipBtn = NSButton()
 
@@ -315,54 +281,70 @@ final class SettingsVC: NSViewController {
         }
     }
 
-    @objc func doExportFile() {
+    // Export and import always go through `oneqclient ui`, which encrypts the file with the user's password.
+    private func exportText(_ done: @escaping (String) -> Void) {
         readForm()
-        guard confirmExportSecrets() else { return }
-        let text = buildExportJSON(state: state, withPassword: withPasswordChk.state == .on, withKey: withKeyChk.state == .on)
-        let panel = NSSavePanel(); panel.nameFieldStringValue = "oneq-settings.json"
-        panel.allowedFileTypes = ["json"]
-        panel.beginSheetModal(for: view.window!) { [weak self] r in
-            guard r == .OK, let url = panel.url else { return }
-            do { try text.write(to: url, atomically: true, encoding: .utf8); self?.say("Exported to \(url.path)") }
-            catch { self?.say("Export failed: \(error)", error: true) }
+        let body: [String:Any] = ["settings": state.settings.toJSON(), "password": state.password, "with_key": withKeyChk.state == .on]
+        api.post("api/export", body) { [weak self] resp in
+            if let t = resp?["text"] as? String { done(t) }
+            else { self?.say("Export failed: \(resp?["error"] as? String ?? "oneqclient is not running")", error: true) }
+        }
+    }
+
+    @objc func doExportFile() {
+        exportText { [weak self] text in
+            guard let self = self, let window = self.view.window else { return }
+            let panel = NSSavePanel(); panel.nameFieldStringValue = "oneq-settings.json"
+            panel.allowedFileTypes = ["json"]
+            panel.beginSheetModal(for: window) { r in
+                guard r == .OK, let url = panel.url else { return }
+                do { try text.write(to: url, atomically: true, encoding: .utf8); self.say("Exported (encrypted) to \(url.path)") }
+                catch { self.say("Export failed: \(error)", error: true) }
+            }
         }
     }
 
     @objc func doExportClipboard() {
-        readForm()
-        guard confirmExportSecrets() else { return }
-        let text = buildExportJSON(state: state, withPassword: withPasswordChk.state == .on, withKey: withKeyChk.state == .on)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        say("Copied to the clipboard.")
+        exportText { [weak self] text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            self?.say("Copied to the clipboard (encrypted).")
+        }
+    }
+
+    private func importText(_ text: String) {
+        var pass = passwordField.stringValue
+        if pass.isEmpty {
+            let a = NSAlert(); a.messageText = "Password the file was encrypted with"
+            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+            a.accessoryView = field
+            a.addButton(withTitle: "Import"); a.addButton(withTitle: "Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+            pass = field.stringValue
+        }
+        api.post("api/import", ["text": text, "passphrase": pass]) { [weak self] resp in
+            guard let self = self else { return }
+            guard let sj = resp?["settings"] as? [String:Any] else {
+                self.say("Import failed: \(resp?["error"] as? String ?? "oneqclient is not running")", error: true); return
+            }
+            self.state.settings = OSettings.fromJSON(sj)
+            if let pw = resp?["password"] as? String, !pw.isEmpty { self.state.password = pw }
+            self.fillForm(); self.say(resp?["message"] as? String ?? "Imported."); self.onChanged?()
+        }
     }
 
     @objc func doImportFile() {
         let panel = NSOpenPanel(); panel.allowedFileTypes = ["json"]
         panel.beginSheetModal(for: view.window!) { [weak self] r in
             guard let self = self, r == .OK, let url = panel.url else { return }
-            do {
-                let text = try String(contentsOf: url, encoding: .utf8)
-                let msg  = try importJSON(text, state: self.state)
-                self.fillForm(); self.say(msg); self.onChanged?()
-            } catch { self.say("Import failed: \(error.localizedDescription)", error: true) }
+            do { self.importText(try String(contentsOf: url, encoding: .utf8)) }
+            catch { self.say("Import failed: \(error.localizedDescription)", error: true) }
         }
     }
 
     @objc func doImportClipboard() {
         guard let text = NSPasteboard.general.string(forType: .string) else { say("Clipboard is empty.", error: true); return }
-        do { let msg = try importJSON(text, state: state); fillForm(); say(msg); onChanged?() }
-        catch { say("Import failed: \(error.localizedDescription)", error: true) }
-    }
-
-    func confirmExportSecrets() -> Bool {
-        let wPw = withPasswordChk.state == .on; let wKey = withKeyChk.state == .on
-        guard wPw || wKey else { return true }
-        let what = [wPw ? "your password in plain text" : nil, wKey ? "this device's node key" : nil].compactMap{$0}.joined(separator: " and ")
-        let a = NSAlert(); a.messageText = "The file will contain secrets"
-        a.informativeText = "The exported file will contain \(what). Anyone who gets the file can use it to join your network. Store it somewhere private."
-        a.addButton(withTitle: "Export anyway"); a.addButton(withTitle: "Cancel")
-        return a.runModal() == .alertFirstButtonReturn
+        importText(text)
     }
 
     func refreshService() {
@@ -476,9 +458,8 @@ final class SettingsVC: NSViewController {
         // ── Export / Import ─────────────────────────────────────────────────
         divider()
         addV(head("Export and import"), spacing: p)
-        addV(sub("Settings are exported as a JSON file. Secrets are left out unless you tick them."), spacing: 4)
+        addV(sub("The exported file is encrypted with your account password. Importing asks for the same password."), spacing: 4)
 
-        chk("Include the password (plain text)", withPasswordChk); addV(withPasswordChk, spacing: 8)
         chk("Include this device's node key (keeps its address; moves the identity)", withKeyChk)
         addV(withKeyChk, spacing: 10)
 

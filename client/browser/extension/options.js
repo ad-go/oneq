@@ -67,7 +67,10 @@ $('importfile').addEventListener('change', async e => {
   if (!f) return;
   const msg = $('connmsg');
   try {
-    const j = JSON.parse(await f.text());
+    const passphrase = $('password').value || prompt('Password the file was encrypted with') || '';
+    const r = await chrome.runtime.sendMessage({ type: 'native-decrypt', text: await f.text(), passphrase });
+    if (!r || !r.ok) throw new Error((r && r.error) || 'The connection manager (oneqclient) is needed to decrypt the file.');
+    const j = JSON.parse(r.text);
     if (j.format !== 'oneq-settings' || j.version !== 1 || !j.settings) throw new Error('This is not a oneq settings file.');
     const s = j.settings;
     $('relays').value = (s.relays || []).join('\n');

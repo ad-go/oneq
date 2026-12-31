@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core.dart';
 import 'desktop_service.dart';
+import 'egress.dart';
 
 /// What the user configures. The password is never part of it unless an export explicitly asks for it.
 class Settings {
@@ -24,6 +26,8 @@ class Settings {
   bool startHidden = false;
   /// Android: keep the (encrypted) connection config so the node starts at boot / as always-on VPN
   bool autoStart = false;
+  /// Android: serve SOCKS5 to the devices on this phone's hotspot (stays on this device, not exported)
+  bool socksEnabled = false;
   /// check GitHub for a newer release (default yes)
   bool updateCheck = true;
 
@@ -95,6 +99,47 @@ class OneqController extends ChangeNotifier {
 
   bool get connected => active && snap?.state == 'connected';
 
+  /// the ways out of the exit node in use (null: none, or it offers no choice)
+  Egress? egress;
+  String _egressNode = '';
+  DateTime _egressAt = DateTime(0);
+
+  String get _exitIp {
+    if (!connected || settings.exitNode.isEmpty) return '';
+    for (final p in snap!.peers) {
+      if (p.exitNode && p.name == settings.exitNode && p.session) return p.ip;
+    }
+    return '';
+  }
+
+  /// Asks the exit node for its ways out: when it changes, then every 30 s.
+  Future<void> refreshEgress() async {
+    final ip = _exitIp;
+    if (ip == _egressNode && (ip.isEmpty || DateTime.now().difference(_egressAt) < const Duration(seconds: 30))) return;
+    if (ip != _egressNode) egress = null;
+    _egressNode = ip;
+    _egressAt = DateTime.now();
+    if (ip.isEmpty) return;
+    try {
+      final e = await egressRequest(ip);
+      if (ip == _egressNode) egress = e.worthShowing ? e : null;
+    } catch (_) {
+      if (ip == _egressNode) egress = null; // an exit node without -egress
+    }
+    notifyListeners();
+  }
+
+  Future<void> selectEgress(String id) async {
+    final ip = _egressNode;
+    if (ip.isEmpty) return;
+    try {
+      egress = await egressRequest(ip, select: id);
+    } catch (e) {
+      error = e.toString();
+    }
+    notifyListeners();
+  }
+
   Future<void> load() async {
     try {
       final p = await SharedPreferences.getInstance();
@@ -109,8 +154,34 @@ class OneqController extends ChangeNotifier {
         ..exitNode = p.getString('exitnode') ?? ''
         ..startHidden = p.getBool('hidden') ?? false
         ..autoStart = p.getBool('autostart') ?? false
-        ..updateCheck = p.getBool('updatecheck') ?? true;
+        ..updateCheck = p.getBool('updatecheck') ?? true
+        ..socksEnabled = p.getBool('socks') ?? false;
     } catch (_) {}
+    if (settings.socksEnabled) await loadSocksPassword();
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------------ hotspot proxy (Android)
+  static const socksUser = 'oneq';
+  String socksPassword = '';
+
+  Future<String> _socksFile() async => '${await vpn.invokeMethod<String>('filesDir')}/socks.pass';
+
+  /// The stored password, or a new one (stored sealed) when there is none or [renew] is set.
+  Future<void> loadSocksPassword({bool renew = false}) async {
+    try {
+      final path = await _socksFile();
+      if (!renew && await File(path).exists()) {
+        socksPassword = await OneqCore.secretRead(path);
+      } else {
+        const chars = 'abcdefghijkmnpqrstuvwxyz23456789';
+        final r = Random.secure();
+        socksPassword = List.generate(16, (_) => chars[r.nextInt(chars.length)]).join();
+        await OneqCore.secretWrite(path, socksPassword);
+      }
+    } catch (e) {
+      error = 'Hotspot proxy password: $e';
+    }
     notifyListeners();
   }
 
@@ -128,6 +199,7 @@ class OneqController extends ChangeNotifier {
       await p.setBool('hidden', settings.startHidden);
       await p.setBool('autostart', settings.autoStart);
       await p.setBool('updatecheck', settings.updateCheck);
+      await p.setBool('socks', settings.socksEnabled);
     } catch (_) {}
     notifyListeners();
   }
@@ -173,6 +245,8 @@ class OneqController extends ChangeNotifier {
           'accept_routes': s.acceptRoutes,
           if (s.exitNode.isNotEmpty) 'exit_node': s.exitNode,
           'update_check': s.updateCheck,
+          if (s.socksEnabled && socksPassword.isNotEmpty) 'socks_user': socksUser,
+          if (s.socksEnabled && socksPassword.isNotEmpty) 'socks_password': socksPassword,
         };
         final ok = await vpn.invokeMethod<bool>('start', {'config': jsonEncode(cfg), 'persist': s.autoStart});
         if (ok != true) throw OneqError('The VPN permission was refused.');
@@ -223,6 +297,7 @@ class OneqController extends ChangeNotifier {
           active = true;
           error = st.state == 'error' ? st.message : null;
           _autoSelectExit(st);
+          unawaited(refreshEgress());
         } else if (DateTime.now().difference(_startedAt) > const Duration(seconds: 20)) {
           snap = null;
           active = false;
@@ -245,6 +320,7 @@ class OneqController extends ChangeNotifier {
       snap = await OneqCore.status();
       _takeUpdate(snap!);
       _autoSelectExit(snap!);
+      unawaited(refreshEgress());
       notifyListeners();
     } catch (_) {}
   }
@@ -369,23 +445,23 @@ class OneqController extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------------ export / import
-  /// [withPassword] and [withKey] put secrets into the text; the caller has warned the user.
-  Future<String> exportJson({bool withPassword = false, bool withKey = false}) async {
-    final m = <String, dynamic>{'format': 'oneq-settings', 'version': 1, 'settings': settings.toJson()};
-    if (withPassword && password.isNotEmpty) m['password'] = password;
+  /// The file is always encrypted with the user's password, which is also stored inside it; [withKey] adds the node key.
+  Future<String> exportJson({bool withKey = false}) async {
+    final m = <String, dynamic>{'format': 'oneq-settings', 'version': 1, 'settings': settings.toJson(), 'password': password};
     if (withKey) {
       final f = File(await keyFile());
-      if (await f.exists()) m['node_key'] = (await f.readAsString()).trim();
+      if (await f.exists()) m['node_key'] = await OneqCore.secretRead(f.path);
     }
-    return const JsonEncoder.withIndent('  ').convert(m);
+    return OneqCore.settingsCrypt(password, jsonEncode(m), encrypt: true);
   }
 
   /// Returns a human-readable summary of what was imported; throws [FormatException] for a bad file.
-  Future<String> importJson(String text) async {
+  Future<String> importJson(String text, String passphrase) async {
     if (active) throw const FormatException('Disconnect before importing settings.');
+    final plain = await OneqCore.settingsCrypt(passphrase, text, encrypt: false);
     final Object? m;
     try {
-      m = jsonDecode(text);
+      m = jsonDecode(plain);
     } on FormatException {
       throw const FormatException('Not a JSON file.');
     }
@@ -408,7 +484,7 @@ class OneqController extends ChangeNotifier {
       final f = File(await keyFile());
       await f.parent.create(recursive: true);
       if (await f.exists()) await f.rename('${f.path}.bak');
-      await f.writeAsString('$key\n');
+      await OneqCore.secretWrite(f.path, key);
       parts.add('node key (the old one was kept as client.key.bak)');
     }
     settings = s;

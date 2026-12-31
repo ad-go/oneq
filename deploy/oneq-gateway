@@ -31,6 +31,15 @@ net_iface() {
     ip -o route get "$probe" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1
 }
 
+# Exit mode: every interface with a default route in any table is a way out (oneqnode-go -egress lets
+# members choose among them).
+exit_ifaces() {
+    { echo "$OUT"; ip -o -4 route show table all default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p'; } |
+        awk -v skip="$IN" '$0 != skip && !seen[$0]++'
+}
+EGRESS_PORT=${ONEQ_GATEWAY_EGRESS_PORT:-8470}
+RPF_STATE=/run/oneq-gateway.rpf
+
 ensure() { t=$1; shift; iptables -t "$t" -C "$@" 2>/dev/null || iptables -t "$t" -A "$@"; }
 drop() { t=$1; shift; while iptables -t "$t" -D "$@" 2>/dev/null; do :; done; }
 
@@ -51,9 +60,19 @@ start)
     echo "oneq-gateway start: MESH=$MESH NET=$NET IN=$IN OUT=$OUT$([ "$EXIT" = 1 ] && echo ' (exit node)')"
     echo 1 > /proc/sys/net/ipv4/ip_forward
     if [ "$EXIT" = 1 ]; then
-        ensure nat POSTROUTING -s "$MESH" -o "$OUT" -j MASQUERADE
-        ensure filter FORWARD -i "$IN" -o "$OUT" -s "$MESH" -j ACCEPT
-        ensure filter FORWARD -i "$OUT" -o "$IN" -d "$MESH" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        for dev in $(exit_ifaces); do
+            ensure nat POSTROUTING -s "$MESH" -o "$dev" -j MASQUERADE
+            ensure filter FORWARD -i "$IN" -o "$dev" -s "$MESH" -j ACCEPT
+            ensure filter FORWARD -i "$dev" -o "$IN" -d "$MESH" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+            # replies on a non-default uplink fail strict reverse-path filtering
+            if [ "$dev" != "$OUT" ] && [ -r "/proc/sys/net/ipv4/conf/$dev/rp_filter" ]; then
+                [ -f "$RPF_STATE.$dev" ] || cat "/proc/sys/net/ipv4/conf/$dev/rp_filter" > "$RPF_STATE.$dev"
+                echo 2 > "/proc/sys/net/ipv4/conf/$dev/rp_filter"
+            fi
+        done
+        # members reach the node's egress selection API; inserted first, so a firewall's default deny does not shadow it
+        iptables -C INPUT -i "$IN" -s "$MESH" -p tcp --dport "$EGRESS_PORT" -j ACCEPT 2>/dev/null ||
+            iptables -I INPUT -i "$IN" -s "$MESH" -p tcp --dport "$EGRESS_PORT" -j ACCEPT
     else
         ensure nat POSTROUTING -s "$MESH" -d "$NET" -o "$OUT" -j MASQUERADE
         ensure filter FORWARD -i "$IN" -o "$OUT" -s "$MESH" -d "$NET" -j ACCEPT
@@ -67,9 +86,16 @@ stop)
     OUT=${ONEQ_GATEWAY_OUT:-$(net_iface)}
     [ -n "$IN" ] && [ -n "$OUT" ] || { echo "oneq-gateway: cannot detect IN='$IN' OUT='$OUT' (set ONEQ_GATEWAY_IN/OUT)" >&2; exit 1; }
     if [ "$EXIT" = 1 ]; then
-        drop nat POSTROUTING -s "$MESH" -o "$OUT" -j MASQUERADE
-        drop filter FORWARD -i "$IN" -o "$OUT" -s "$MESH" -j ACCEPT
-        drop filter FORWARD -i "$OUT" -o "$IN" -d "$MESH" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        for dev in $(exit_ifaces); do
+            drop nat POSTROUTING -s "$MESH" -o "$dev" -j MASQUERADE
+            drop filter FORWARD -i "$IN" -o "$dev" -s "$MESH" -j ACCEPT
+            drop filter FORWARD -i "$dev" -o "$IN" -d "$MESH" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+            if [ -f "$RPF_STATE.$dev" ]; then
+                cat "$RPF_STATE.$dev" > "/proc/sys/net/ipv4/conf/$dev/rp_filter"
+                rm -f "$RPF_STATE.$dev"
+            fi
+        done
+        drop filter INPUT -i "$IN" -s "$MESH" -p tcp --dport "$EGRESS_PORT" -j ACCEPT
     else
         drop nat POSTROUTING -s "$MESH" -d "$NET" -o "$OUT" -j MASQUERADE
         drop filter FORWARD -i "$IN" -o "$OUT" -s "$MESH" -d "$NET" -j ACCEPT

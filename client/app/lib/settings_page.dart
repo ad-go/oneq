@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'controller.dart';
 import 'desktop_service.dart';
+import 'egress.dart';
 
 /// Settings window: connection details, export/import, and (Windows) the background service.
 class SettingsPage extends StatefulWidget {
@@ -18,7 +19,7 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _relays, _community, _user, _name, _ca, _password;
-  bool _withPassword = false, _withKey = false;
+  bool _withKey = false;
   String? _note;
   bool _noteIsError = false;
   String _service = '';
@@ -70,34 +71,29 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // ------------------------------------------------------------------ export / import
-  Future<bool> _confirmSecrets() async {
-    if (!_withPassword && !_withKey) return true;
-    final what = [if (_withPassword) 'your password in plain text', if (_withKey) 'this device\'s node key'].join(' and ');
-    return await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('The file will contain secrets'),
-            content: Text('The exported file will contain $what. Anyone who gets the file can use it to join your '
-                'network${_withKey ? ' as this device' : ''}. Store it somewhere private.'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Export anyway')),
-            ],
-          ),
-        ) ??
-        false;
+  Future<String> _exportText() async {
+    _readForm();
+    return c.exportJson(withKey: _withKey);
   }
 
-  Future<String?> _exportText() async {
-    _readForm();
-    if (!await _confirmSecrets()) return null;
-    return c.exportJson(withPassword: _withPassword, withKey: _withKey);
+  Future<String?> _askPassword() async {
+    final field = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Password the file was encrypted with'),
+        content: TextField(controller: field, obscureText: true, autofocus: true, onSubmitted: (v) => Navigator.pop(ctx, v)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, field.text), child: const Text('Import')),
+        ],
+      ),
+    );
   }
 
   Future<void> _exportFile() async {
     try {
       final text = await _exportText();
-      if (text == null) return;
       final loc = await getSaveLocation(
         suggestedName: 'oneq-settings.json',
         acceptedTypeGroups: const [XTypeGroup(label: 'oneq settings', extensions: ['json'])],
@@ -113,7 +109,6 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _exportClipboard() async {
     try {
       final text = await _exportText();
-      if (text == null) return;
       await Clipboard.setData(ClipboardData(text: text));
       _say('Copied to the clipboard.');
     } catch (e) {
@@ -125,7 +120,10 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final text = await source();
       if (text == null || text.trim().isEmpty) return;
-      final msg = await c.importJson(text);
+      _readForm();
+      final passphrase = c.password.isNotEmpty ? c.password : await _askPassword();
+      if (passphrase == null) return;
+      final msg = await c.importJson(text, passphrase);
       _fillForm();
       _say(msg);
     } on FormatException catch (e) {
@@ -232,6 +230,39 @@ class _SettingsPageState extends State<SettingsPage> {
               );
             },
           ),
+          ListenableBuilder(
+            listenable: c,
+            builder: (_, _) => c.egress == null
+                ? const SizedBox.shrink()
+                : EgressSelector(egress: c.egress!, onChanged: c.selectEgress),
+          ),
+          if (Platform.isAndroid) ...[
+            SwitchListTile(
+              title: const Text('SOCKS5 proxy for hotspot devices'),
+              subtitle: const Text('Devices connected to this phone\'s Wi-Fi hotspot reach the routed networks (needs "Use routed '
+                  'networks"). Listens on port 1080 of the hotspot address only; the notification shows the address.'),
+              value: c.settings.socksEnabled,
+              onChanged: _locked
+                  ? null
+                  : (v) async {
+                      setState(() => c.settings.socksEnabled = v);
+                      if (v) await c.loadSocksPassword();
+                      await c.save();
+                    },
+            ),
+            if (c.settings.socksEnabled)
+              ListenableBuilder(
+                listenable: c,
+                builder: (_, _) => ListTile(
+                  title: SelectableText('User: ${OneqController.socksUser}\nPassword: ${c.socksPassword}'),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.refresh),
+                    tooltip: 'New password',
+                    onPressed: _locked ? null : () => c.loadSocksPassword(renew: true),
+                  ),
+                ),
+              ),
+          ],
           if (desktop)
             SwitchListTile(
               title: const Text('Start hidden in the tray'),
@@ -267,14 +298,7 @@ class _SettingsPageState extends State<SettingsPage> {
           const Divider(height: 40),
           Text('Export and import', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 4),
-          const Text('Settings are exported as a JSON file. Secrets are left out unless you tick them.'),
-          CheckboxListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Include the password (plain text)'),
-            value: _withPassword,
-            onChanged: (v) => setState(() => _withPassword = v ?? false),
-          ),
+          const Text('The exported file is encrypted with your account password (type it above) and contains it. Importing asks for the same password.'),
           CheckboxListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
