@@ -1,9 +1,6 @@
-327b9ee32bc3a1655cff099664fc1edebfdb4123a7ffb0875c91649b338f65df *./android/app-release.apk
-7b4ebb7efb1c98814fb56acf26f9cf6380b562c329956e0aff904e69d358f9bc *./browser/oneq-browser-chromium-0.0.5.zip
-4cf36980e74248e46c54a7ea122d2a4176a126756a29732f6d1b4d05e02eec9f *./browser/oneq-browser-firefox-0.0.5.zip
-fb9b0542696032b73017ffa22b7e48357836390bcb6f3fb3423c6e8c70f318db *./debian/oneq-server_0.0.5_all.deb
-df190d316e4eddef2fc62429e8c01d7c2399736fd6b23cb4582fb0d7a23c7614 *./debian/oneqnode_0.0.5_amd64.deb
-fc2cc762bcb5328490b44e73efae307d21661622ebc0499fb16f6662fb386d25 *./debian/oneqrelay_0.0.5_amd64.deb
-3e26ba7e5a63e99a17a59d21db5384face9e32551550fdaa14e8ea613cb256fc *./macos/oneq-node-macos-arm64.tar.gz
-6985f5f79b96e2d42f17b7cbb9b2199e718b7ff38068fb4c6ba9e42302a88516 *./macos/oneq-node-macos-x64.tar.gz
-bc58475c101587f24f113bc94da5acc48f015df02f5bf2036474c1069099893d *./windows/oneq-node-windows-x64.msi
+7f066b3f4bdf21bd6b72534c447ae04691e86b1ac1f8b497512b652436b740fd *./android/app-release.apk
+0bccb897b9fb93b88259010c75d6ff85017406c23aa76516015eaae0e6d6643c *./browser/oneq-browser-chromium-0.0.6.zip
+2c6eef314c031bc52d0061a0103669ef0f5971966060eccefc456d780ea8eecb *./browser/oneq-browser-firefox-0.0.6.zip
+04d4c1c1cddbfdb7efa1c3c095f9689ea7f0a0295fb06554b5a4c0988c3e4c37 *./macos/oneq-node-macos-arm64.tar.gz
+8274c12d429aa6299d5912d4a917bb21d169081161391b404987083132984899 *./macos/oneq-node-macos-x64.tar.gz
+0273cee08f56e9c78c45c960b7b7059f3fcbb101b93ce5b897fd73f0ca64f201 *./windows/oneq-node-windows-x64.msi

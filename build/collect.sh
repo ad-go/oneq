@@ -4,13 +4,12 @@
 set -u
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
-VERSION=${VERSION:-0.0.1}
+VERSION=${VERSION:-0.0.6}
 put() { # SOURCE DESTINATION-DIR
     if [ -f "$1" ]; then cp -f "$1" "$2/" && echo "ok       $2/$(basename "$1")"; else echo "MISSING  $1"; fi
 }
 
 put "$ROOT/client/dist-packages/oneq-node-windows-x64.msi"   windows
-put "$ROOT/client/dist-packages/oneq-server-windows-x64.msi" windows
 
 for pair in "arm64:arm64" "x64:x86_64"; do
     tag=${pair%%:*}; arch=${pair##*:}; bin="$ROOT/client/macos/dist/oneqclient-$arch"
@@ -23,7 +22,6 @@ for pair in "arm64:arm64" "x64:x86_64"; do
     else echo "MISSING  $bin"; fi
 done
 
-for f in oneqnode_${VERSION}_amd64.deb oneqrelay_${VERSION}_amd64.deb oneq-server_${VERSION}_all.deb; do put "$ROOT/dist/$f" debian; done
 put "$ROOT/client/app/build/app/outputs/flutter-apk/app-release.apk" android
 
 PY=python3; "$PY" -c 1 2>/dev/null || PY=python
