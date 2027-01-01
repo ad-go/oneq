@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"oneqrelaygo/exportcrypto"
+	"oneqrelay/exportcrypto"
 )
 
 func addNode(t *testing.T, s *Store, body string) *httptest.ResponseRecorder {

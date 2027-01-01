@@ -2,7 +2,7 @@
 
 Proiect educațional, **fără audit criptografic independent**.
 
-oneq e o rețea mesh VPN **L2** (Ethernet virtual): nodurile se conectează direct între ele (UDP, cu hole punching) sau, dacă nu se poate, prin relay. Serverele de releu (`oneqrelay`; în producție **server-go**, scris în Go — releele mai vechi din Python rămân doar ca referință) țin registrul comunității (conturi, noduri, adrese) și se federează între ele, dar **nu văd traficul**: doar planul de control.
+oneq e o rețea mesh VPN **L2** (Ethernet virtual): nodurile se conectează direct între ele (UDP, cu hole punching) sau, dacă nu se poate, prin relay. Serverele de releu (`oneqrelay`, scris în Go) țin registrul comunității (conturi, noduri, adrese) și se federează între ele, dar **nu văd traficul**: doar planul de control.
 
 ```
    oneqrelay x <== federație (PQ-TLS) ==> oneqrelay y <==> oneqrelay z

@@ -2,7 +2,7 @@ import Cocoa
 
 // Version shown in the window titles. Single source for this app; keep equal to the crate version
 // (client/core/Cargo.toml) and the Flutter pubspec, which are the project's canonical version numbers.
-let oneqVersion = "0.0.9"
+let oneqVersion = "0.0.10"
 
 // MARK: - FlippedView (top→bottom layout in scroll views)
 class FlippedView: NSView { override var isFlipped: Bool { true } }
@@ -365,12 +365,19 @@ final class SettingsVC: NSViewController {
         importText(text)
     }
 
+    var svcTimer: Timer?
     func refreshService() {
+        if svcTimer == nil {
+            svcTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refreshService() }
+        }
         api.get("api/status") { [weak self] j in
             guard let self = self else { return }
             let running = j?["running"] as? Bool ?? false
             let state   = (j?["snapshot"] as? [String:Any])?["state"] as? String ?? ""
             self.serviceLbl.stringValue = running ? "running (\(state))" : "not running"
+            // only the action that makes sense now
+            self.svcStartBtn.isHidden = running
+            self.svcStopBtn.isHidden = !running
         }
     }
 

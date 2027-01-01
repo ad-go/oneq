@@ -159,6 +159,7 @@ func main() {
 	seedUser := flag.String("seed-user", "", "comm/user/password/role to create at startup for testing, e.g. oneq/admin/test123/admin")
 	stunPort := flag.Int("stun-port", 0, "UDP port for the STUN service (0 = disabled); uses stunPort, stunPort+1 (alt), stunPort+2 (change)")
 	flag.StringVar(&adminUser, "admin-user", "admin", "user name asked at the /admin login, with the password")
+	flag.StringVar(&downloadURL, "download-url", "https://apt.1q.ro/download/", "where /admin -> Downloads points for the installers (empty: no Downloads button)")
 	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled). Never pass a real password this way; use -admin-password-file instead for anything but a quick local test.")
 	adminPasswordFile := flag.String("admin-password-file", "", "file containing the admin page password, one line (oneqrelay.py's load_admin_password format: mode 600, at least 12 chars); takes precedence over -admin-password")
 	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional). Never pass a real secret this way; use -admin-totp-file instead.")
@@ -173,7 +174,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
-		fmt.Println("oneqrelay-go " + Version)
+		fmt.Println("oneqrelay " + Version)
 		return
 	}
 	if *logFile != "" {
@@ -196,10 +197,13 @@ func main() {
 // adminUser is the name asked at the /admin login (-admin-user).
 var adminUser string
 
+// downloadURL is the directory of the installers (-download-url), made by packaging/make-downloads.sh.
+var downloadURL string
+
 func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community, seedUser *string, stunPort *int,
 	adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, trustedProxy *string, requirePoP *bool, tlsCert, tlsKey *string) {
 	fedPeers := flag.Args() // positional args: base URLs of peer relays to dial out to, e.g. http://127.0.0.1:8089
-	log.Printf("oneqrelay-go %s starting", Version)
+	log.Printf("oneqrelay %s starting", Version)
 
 	store, err := OpenStore(*dbPath, *masterKeyFile)
 	if err != nil {
@@ -343,7 +347,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
 		mux.HandleFunc("GET /admin/api/methods", func(w http.ResponseWriter, r *http.Request) {
 			// community accounts always log in with a password
-			writeJSON(w, map[string]bool{"password": true, "approval": approv != nil})
+			writeJSON(w, map[string]any{"password": true, "approval": approv != nil, "downloads": downloadURL})
 		})
 		mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
 		if approv != nil {
@@ -368,6 +372,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("PUT /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommEdit(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommDel(store, protected...)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/users", scoped(handleAdminUserAdd(store)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/users/bulk", scoped(handleAdminUserBulk(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", scoped(handleAdminUserEdit(store, protected...)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", scoped(handleAdminUserDel(store, protected...)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}/totp", scoped(handleAdminTOTPReset(store)))
@@ -382,6 +387,11 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/routes/{net}", scoped(asAdminClaims(handleDelRoute(store))))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/exit-node/{nid}", scoped(asAdminClaims(handlePutExitNode(store))))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/exit-node/{nid}", scoped(asAdminClaims(handleDelExitNode(store))))
+		mux.HandleFunc("GET /admin/api/admins", requireAdmin(acfg, handleAdminRelayAdmins(store)))
+		mux.HandleFunc("POST /admin/api/admins", requireAdmin(acfg, handleAdminUserAdd(store, adminUser)))
+		mux.HandleFunc("PUT /admin/api/admins/{user}", requireAdmin(acfg, handleAdminUserEdit(store)))
+		mux.HandleFunc("DELETE /admin/api/admins/{user}", requireAdmin(acfg, handleAdminUserDel(store)))
+		mux.HandleFunc("DELETE /admin/api/admins/{user}/totp", requireAdmin(acfg, handleAdminTOTPReset(store)))
 		if fpm != nil {
 			mux.HandleFunc("POST /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerAdd(fpm)))
 			mux.HandleFunc("DELETE /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerDel(fpm)))
@@ -389,7 +399,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		log.Printf("admin page enabled at /admin/ (TOTP %v)", adminTotpResolved != "")
 	}
 
-	log.Printf("oneqrelay-go prototype listening on %s origin=%q fed-peers=%v (relay + node registry + auth + federation, see file header for scope)",
+	log.Printf("oneqrelay prototype listening on %s origin=%q fed-peers=%v (relay + node registry + auth + federation, see file header for scope)",
 		*addr, *origin, fedPeers)
 	if *tlsCert != "" && *tlsKey != "" {
 		srv := &http.Server{Addr: *addr, Handler: mux, TLSConfig: pqTLSConfig()}

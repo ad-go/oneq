@@ -10,7 +10,7 @@ import (
 	"net"
 	"net/http"
 
-	"oneqrelaygo/exportcrypto"
+	"oneqrelay/exportcrypto"
 )
 
 type Reservation struct {

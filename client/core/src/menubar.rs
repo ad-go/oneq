@@ -1,5 +1,6 @@
 //! Status icon in the macOS menu bar (`oneqclient menubar`): the same three tray icons as the Windows/macOS app (client/app/assets/tray_*.png),
-//! a status line, "Open oneq…" (starts `oneqclient ui --no-open` and opens the page it prints) and "Quit".
+//! the version, a status line, "Open oneq…" (starts `oneqclient ui --no-open` and opens the page it prints) and "Quit". As the Windows tray:
+//! a click (or double click) on the icon opens the window, a right click (or Control-click) the menu.
 //! Needs neither Swift nor the macOS SDK at build time: AppKit is reached through the Objective-C runtime, loaded with dlopen, so the
 //! binary can be cross-compiled from Windows/Linux.
 #![cfg(target_os = "macos")]
@@ -36,6 +37,7 @@ unsafe impl Send for Rt {}
 unsafe impl Sync for Rt {}
 
 struct Ui {
+    menu: Id,
     status_line: Id,
     toggle_item: Id,
     update_item: Id,
@@ -53,6 +55,8 @@ static TEXT: Mutex<String> = Mutex::new(String::new());
 /// (latest version, release URL) when a newer release is known
 static UPDATE: Mutex<Option<(String, String)>> = Mutex::new(None);
 static UI_CHILD: Mutex<Option<(Child, Option<String>)>> = Mutex::new(None);
+/// a second start of the program leaves this file to ask the running icon for the window
+const OPEN_REQUEST: &str = "menubar.open";
 
 const ICONS: [&[u8]; 3] = [
     include_bytes!("../../app/assets/tray_off.png"),
@@ -153,7 +157,7 @@ extern "C" fn refresh(_this: Id, _cmd: Sel, _arg: Id) {
         }
         let s = nsstring(&text);
         send!(ui.status_line, "setTitle:" => (), Id: s);
-        send!(button, "setToolTip:" => (), Id: s);
+        send!(button, "setToolTip:" => (), Id: nsstring(&format!("{text}\noneq {}", env!("CARGO_PKG_VERSION"))));
         send!(ui.toggle_item, "setTitle:" => (), Id: nsstring(if st == 0 { "Connect" } else { "Disconnect" }));
         match UPDATE.lock().ok().and_then(|u| u.clone()) {
             Some((latest, _)) => {
@@ -215,10 +219,26 @@ extern "C" fn on_open(_this: Id, _cmd: Sel, _sender: Id) {
     open_ui();
 }
 
-/// "Settings…": the window reads this request and switches to its settings page.
-extern "C" fn on_settings(_this: Id, _cmd: Sel, _sender: Id) {
-    let _ = std::fs::write(crate::svc::user_dir().join("ui.show"), "settings");
+/// A click on the icon: the window for the left button, the menu for the right one or with Control held.
+extern "C" fn on_click(_this: Id, _cmd: Sel, _sender: Id) {
+    let Some(ui) = UI.get() else { return };
+    unsafe {
+        let app = send!(class("NSApplication"), "sharedApplication" => Id);
+        let event = send!(app, "currentEvent" => Id);
+        let kind = send!(event, "type" => usize); // 4 = right mouse up
+        let flags = send!(event, "modifierFlags" => usize);
+        if kind == 4 || flags & (1 << 18) != 0 {
+            send!(ui.item, "popUpStatusItemMenu:" => (), Id: ui.menu);
+        } else {
+            open_ui();
+        }
+    }
+}
+
+/// The application opened again (double click on oneq.app while the icon runs).
+extern "C" fn on_reopen(_this: Id, _cmd: Sel, _app: Id, _has_windows: bool) -> bool {
     open_ui();
+    false
 }
 
 /// Like the tray of the Windows app: disconnect stops the node; connect needs the password, so it opens the window.
@@ -281,7 +301,11 @@ pub fn run(open_on_start: bool) -> Result<()> {
     std::fs::create_dir_all(crate::svc::user_dir())?;
     let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(crate::svc::user_dir().join("menubar.lock"))?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        eprintln!("the oneq menu-bar icon is already running");
+        if open_on_start {
+            std::fs::write(crate::svc::user_dir().join(OPEN_REQUEST), "")?;
+        } else {
+            eprintln!("the oneq menu-bar icon is already running");
+        }
         return Ok(());
     }
     unsafe {
@@ -299,7 +323,9 @@ pub fn run(open_on_start: bool) -> Result<()> {
         }
         let imp = |f: extern "C" fn(Id, Sel, Id)| f as usize as *mut c_void;
         (r.add_method)(cls, sel("openUI:"), imp(on_open), c"v@:@".as_ptr());
-        (r.add_method)(cls, sel("openSettings:"), imp(on_settings), c"v@:@".as_ptr());
+        (r.add_method)(cls, sel("iconClicked:"), imp(on_click), c"v@:@".as_ptr());
+        let reopen: extern "C" fn(Id, Sel, Id, bool) -> bool = on_reopen;
+        (r.add_method)(cls, sel("applicationShouldHandleReopen:hasVisibleWindows:"), reopen as usize as *mut c_void, c"B@:@B".as_ptr());
         (r.add_method)(cls, sel("toggleNode:"), imp(on_toggle), c"v@:@".as_ptr());
         (r.add_method)(cls, sel("updateAvailable:"), imp(on_update), c"v@:@".as_ptr());
         (r.add_method)(cls, sel("checkUpdate:"), imp(on_check), c"v@:@".as_ptr());
@@ -307,6 +333,7 @@ pub fn run(open_on_start: bool) -> Result<()> {
         (r.add_method)(cls, sel("refresh:"), imp(refresh), c"v@:@".as_ptr());
         (r.register)(cls);
         let delegate = send!(send!(cls, "alloc" => Id), "init" => Id);
+        send!(app, "setDelegate:" => (), Id: delegate);
 
         // icons: the PNGs of the app, shown 20 points high
         let mut icons = [std::ptr::null_mut(); 3];
@@ -329,6 +356,7 @@ pub fn run(open_on_start: bool) -> Result<()> {
             }
             it
         };
+        send!(menu, "addItem:" => (), Id: mk(concat!("oneq ", env!("CARGO_PKG_VERSION")), None, ""));
         let status_line = mk("oneq: …", None, "");
         send!(menu, "addItem:" => (), Id: status_line);
         send!(menu, "addItem:" => (), Id: send!(class("NSMenuItem"), "separatorItem" => Id));
@@ -336,13 +364,17 @@ pub fn run(open_on_start: bool) -> Result<()> {
         send!(update_item, "setHidden:" => (), bool: true);
         send!(menu, "addItem:" => (), Id: update_item);
         send!(menu, "addItem:" => (), Id: mk("Open oneq…", Some("openUI:"), "o"));
-        send!(menu, "addItem:" => (), Id: mk("Settings…", Some("openSettings:"), ","));
         let toggle_item = mk("Connect", Some("toggleNode:"), "");
         send!(menu, "addItem:" => (), Id: toggle_item);
         send!(menu, "addItem:" => (), Id: mk("Check for updates", Some("checkUpdate:"), ""));
         send!(menu, "addItem:" => (), Id: mk("Quit", Some("quitApp:"), "q"));
-        send!(item, "setMenu:" => (), Id: menu);
-        let _ = UI.set(Ui { status_line, toggle_item, update_item, item, icons });
+        // no menu on the item itself: it would take every click
+        let button = send!(item, "button" => Id);
+        send!(button, "setTarget:" => (), Id: delegate);
+        send!(button, "setAction:" => (), Sel: sel("iconClicked:"));
+        send!(button, "sendActionOn:" => isize, usize: (1 << 2) | (1 << 4)); // left and right mouse up
+        send!(menu, "retain" => Id);
+        let _ = UI.set(Ui { menu, status_line, toggle_item, update_item, item, icons });
 
         // automatic update check (while enabled in the settings of this user); the service's own result is read with the status
         if let Ok(h) = tokio::runtime::Handle::try_current() {
@@ -378,7 +410,12 @@ pub fn run(open_on_start: bool) -> Result<()> {
             unsafe {
                 send!(d as Id, "performSelectorOnMainThread:withObject:waitUntilDone:" => (), Sel: sel("refresh:"), Id: std::ptr::null_mut(), bool: false);
             }
-            std::thread::sleep(Duration::from_secs(3));
+            for _ in 0..6 {
+                if std::fs::remove_file(crate::svc::user_dir().join(OPEN_REQUEST)).is_ok() {
+                    open_ui();
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
         });
         if open_on_start {
             open_ui();

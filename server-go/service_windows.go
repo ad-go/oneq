@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-const windowsServiceName = "oneqrelay-go"
+const windowsServiceName = "oneqrelay"
 
 // runAsServiceOrForeground runs `run` (the relay's normal, blocking startup) directly when this
 // process was started from a console (the common case, and -install-windows-service's own
@@ -77,7 +77,7 @@ func installWindowsServiceAndExit() error {
 	}
 	defer m.Disconnect()
 	s, err := m.CreateService(windowsServiceName, exe, mgr.Config{
-		DisplayName: "oneqrelay-go (oneq mesh relay)",
+		DisplayName: "oneqrelay (oneq mesh relay)",
 		Description: "server-go relay for the oneq post-quantum mesh (experimental Go rewrite)",
 		StartType:   mgr.StartAutomatic,
 	}, args...)

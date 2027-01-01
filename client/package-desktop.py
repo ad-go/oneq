@@ -1,5 +1,5 @@
-"""Assembles the desktop packages of the oneq client (node only; the "server" edition that bundled a Python relay was removed along with that
-Python source). Run after: cargo build --release, flutter build windows, macos/cross-build.sh for the three platforms. Output: client/dist-packages/
+"""Assembles the desktop packages of the oneq client.
+Run after: cargo build --release, flutter build windows, macos/cross-build.sh for the three platforms. Output: client/dist-packages/
   oneq-node-windows-x64.msi      installer: app + oneqclient.exe (node) + wintun.dll           (built by windows/build-msi.py, needs WiX)
   oneq-node-macos-arm64.tar.gz   install.sh, uninstall.sh, oneqclient-arm64 (with `menubar`): node only
   oneq-node-macos-x64.tar.gz     the same for Intel

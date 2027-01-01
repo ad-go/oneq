@@ -1,4 +1,4 @@
-module oneqrelaygo
+module oneqrelay
 
 go 1.27
 

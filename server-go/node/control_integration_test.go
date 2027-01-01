@@ -21,7 +21,7 @@ import (
 // confirms a garbage PoP is rejected at the handshake, over the real wire (not a mock).
 func TestControlChannelAgainstRealRelay(t *testing.T) {
 	dir := t.TempDir()
-	relayBin := filepath.Join(dir, "oneqrelay-go-test.exe")
+	relayBin := filepath.Join(dir, "oneqrelay-test.exe")
 	build := exec.Command("go", "build", "-o", relayBin, ".")
 	build.Dir = ".."
 	if out, err := build.CombinedOutput(); err != nil {

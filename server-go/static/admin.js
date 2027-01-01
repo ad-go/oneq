@@ -6,6 +6,7 @@ let me = {}; // a community account: {community, user, role}; empty for the rela
 const canWrite = () => !me.community || me.role === 'admin';
 const openTabs = {}; // community -> tab shown
 let communities = []; // what the page shows now
+let relayAdmins = []; // accounts without a community (relay administrators only)
 // which communities are folded, remembered by this browser
 const folded = new Set(JSON.parse(localStorage.getItem('folded') || '[]'));
 const saveFolded = () => localStorage.setItem('folded', JSON.stringify([...folded]));
@@ -46,7 +47,8 @@ async function api(method, path, body) {
   return r;
 }
 const enc = encodeURIComponent;
-const cpath = (comm, rest) => 'c/' + enc(comm) + (rest || '');
+// community '' stands for the relay administrators
+const cpath = (comm, rest) => comm === '' ? 'admins' + (rest || '').replace(/^\/users/, '') : 'c/' + enc(comm) + (rest || '');
 
 function download(blob, name) {
   const url = URL.createObjectURL(blob);
@@ -79,7 +81,7 @@ $('dlgForm').addEventListener('submit', async ev => {
 });
 
 function field(label, input, help) {
-  return h('label', {class: 'd-block mb-2'}, h('span', {class: 'form-label small text-secondary mb-1 d-block'}, label), input,
+  return h('label', {class: 'fld d-block'}, h('span', {class: 'form-label small text-secondary mb-1 d-block'}, label), input,
     help ? h('span', {class: 'form-text d-block'}, help) : null);
 }
 const text = (value, extra) => h('input', Object.assign({type: 'text', class: 'form-control', value: value === undefined ? '' : String(value)}, extra));
@@ -264,7 +266,7 @@ function usersTable(c) {
     return h('tr', {class: u.disabled ? 'table-secondary' : null},
       h('td', {class: 'fw-semibold'}, icon('person-circle'), ' ' + u.user, u.protected ? h('span', {class: 'ms-2'}, badge('warning', 'shield-check', 'login approver')) : null),
       h('td', {}, u.role === 'admin' ? badge('danger', 'star-fill', 'admin') : badge('secondary', 'person', 'user')),
-      h('td', {}, badge('info', 'pc-display', u.nodes + ' / ' + u.max_nodes),
+      c.name === '' ? null : h('td', {}, badge('info', 'pc-display', u.nodes + ' / ' + u.max_nodes),
         h('div', {class: 'small text-secondary'}, owned.map(n => n.name || n.id.slice(0, 8)).join(', '))),
       h('td', {}, u.disabled ? badge('secondary', 'slash-circle', 'disabled') : badge('success', 'check-lg', 'active'),
         u.totp ? badge('primary', 'shield-lock', '2FA') : null),
@@ -278,11 +280,12 @@ function usersTable(c) {
           ? iconBtn('success', 'play-fill', 'Enable', () => setDisabled(c, u, false))
           : iconBtn('warning', 'pause-fill', why ? why + 'disabled' : 'Disable', () => setDisabled(c, u, true), u.protected),
         iconBtn('danger', 'trash3', why ? why + 'deleted' : u.nodes ? 'Owns nodes: give them to another account first' : 'Delete',
-          () => confirmDelete('Delete user', `Delete the user ${u.user} from ${c.name}?`,
+          () => confirmDelete('Delete user', c.name ? `Delete the user ${u.user} from ${c.name}?` : `Delete the administrator ${u.user}?`,
             () => api('DELETE', cpath(c.name, '/users/' + enc(u.user)))), u.protected || u.nodes > 0)));
   });
-  return [table(['user', 'role', 'nodes', 'state', ''], rows, 'No users yet: a community needs one before a node can join.'),
-    button('outline-success', 'person-plus-fill', 'New user', () => userForm(c, null))];
+  return [table(c.name === '' ? ['user', 'role', 'state', ''] : ['user', 'role', 'nodes', 'state', ''], rows, 'No users yet: a community needs one before a node can join.'),
+    button('outline-success', 'person-plus-fill', 'New user', () => userForm(c, null)),
+    c.name === '' ? null : h('span', {class: 'write ms-2'}, button('outline-primary', 'people-fill', 'Add many users', () => bulkForm(c)))];
 }
 async function setDisabled(c, u, disabled) {
   try {
@@ -303,37 +306,60 @@ function passwordForm(c, u) {
     toast('Password changed');
   }});
 }
-// c: the community, or null to let the dialog ask for it; u: the user being edited, or null for a new one
+// c: the community, or null to let the dialog ask for it; u: the user being edited, or null for a new one.
+// The relay administrator may leave the community empty, for another administrator (role admin only).
 function userForm(c, u) {
-  if (!c && !communities.length) return toast('Create a community first', 'danger');
-  const comm = select(communities.map(x => x.name), c ? c.name : communities[0].name);
-  comm.disabled = !!c;
-  const name = text(u ? u.user : '', {disabled: !!u, maxlength: 64}), pw = password(), role = select(['user', 'admin'], u ? u.role : 'user');
-  const max = number(u ? u.max_nodes : 5, 0, 10000), off = check('Disabled', u && u.disabled);
+  const global = !me.community, admins = !!c && c.name === '';
+  if (!c && !global && !communities.length) return toast('Create a community first', 'danger');
+  const name = text(u ? u.user : '', {disabled: !!u, maxlength: 64}), pw = password();
+  const role = select(['user', 'admin'], u ? u.role : admins ? 'admin' : 'user');
+  role.disabled = admins;
+  const comm = h('select', {class: 'form-select', disabled: !!c});
+  const max = number(u && !admins ? u.max_nodes : 5, 0, 10000), off = check('Disabled', u && u.disabled);
   off.box.disabled = !!(u && u.protected);
+  const maxField = field('Maximum nodes', max);
+  const noNodes = () => maxField.classList.toggle('d-none', comm.value === '');
+  const fillCommunities = () => {
+    const values = communities.map(x => x.name), keep = c ? c.name : comm.value;
+    comm.replaceChildren();
+    if (global && role.value === 'admin') comm.append(new Option('none: relay administrator', ''));
+    for (const v of values) comm.append(new Option(v, v));
+    comm.value = c || values.includes(keep) ? keep : comm.options.length ? comm.options[0].value : '';
+    noNodes();
+  };
+  fillCommunities();
+  if (!c && communities.length) comm.value = communities[0].name;
+  noNodes();
+  role.addEventListener('change', fillCommunities);
+  comm.addEventListener('change', noNodes);
   openDialog(u ? 'Edit user ' + u.user : 'New user', u ? 'person-gear' : 'person-plus-fill', [
-    field('Community', comm, u ? null : 'The user can log in here only to this community.'),
     field('User name', name, u ? null : 'letters, digits and _ . @ -'),
-    u ? null : field('Password (min 8)', pw), field('Role', role), field('Maximum nodes', max),
+    u ? null : field('Password (min 8)', pw),
+    field('Role', role),
+    field('Community', comm, u ? null : global ? 'Without a community (role admin only) the account manages the whole relay.' : null),
+    maxField,
     u ? off.row : null,
   ], [], {label: u ? 'Save' : 'Create', run: async () => {
     const target = comm.value;
-    const body = {role: role.value, max_nodes: Number(max.value)};
+    if (target === '' && role.value !== 'admin') throw new Error('choose a community');
+    const body = {role: role.value};
+    if (target !== '') body.max_nodes = Number(max.value);
     if (u) {
       body.disabled = off.box.checked;
       await api('PUT', cpath(target, '/users/' + enc(u.user)), body);
     } else {
       await api('POST', cpath(target, '/users'), Object.assign(body, {user: name.value.trim(), password: pw.value}));
-      openTabs[target] = 'users';
-      folded.delete(target);
-      saveFolded();
+      if (target !== '') {
+        openTabs[target] = 'users';
+        folded.delete(target);
+        saveFolded();
+      }
     }
     closeDialog();
     toast(u ? 'User saved' : 'User created');
     await refresh();
   }});
 }
-
 // ------------------------------------------------------------------ pending enrollments and routes
 function pendingTable(c) {
   const rows = c.nodes.filter(n => n.pending).map(n => {
@@ -366,6 +392,35 @@ function table(heads, rows, empty) {
   if (!rows.length) return h('p', {class: 'text-secondary'}, icon('inbox'), ' ' + empty);
   return h('div', {class: 'table-responsive'}, h('table', {class: 'table table-hover'},
     h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, rows)));
+}
+
+// many accounts at once; the passwords are shown this one time, to be saved as CSV
+function bulkForm(c) {
+  const prefix = text('', {placeholder: 'pc-', maxlength: 56}), count = number(10, 1, 200);
+  const role = select(['user', 'admin'], 'user'), max = number(5, 0, 10000);
+  openDialog('Add many users to ' + c.name, 'people-fill', [
+    field('Name prefix', prefix, 'numbered: pc-001, pc-002…'),
+    field('How many (1-200)', count), field('Role', role), field('Maximum nodes each', max),
+  ], [], {label: 'Create', run: async () => {
+    const d = await (await api('POST', cpath(c.name, '/users/bulk'),
+      {prefix: prefix.value.trim(), count: Number(count.value), role: role.value, max_nodes: Number(max.value)})).json();
+    const csv = ['community,user,password', ...d.users.map(u => [c.name, u.user, u.password].join(','))].join('\r\n') + '\r\n';
+    const save = () => download(new Blob([csv], {type: 'text/csv'}), c.name + '-users.csv');
+    openTabs[c.name] = 'users';
+    await refresh(true);
+    openDialog(d.users.length + ' users created', 'check-circle-fill', [
+      d.users.length < d.requested ? h('div', {class: 'alert alert-danger'}, `Only ${d.users.length} of ${d.requested} were created.`) : null,
+      h('div', {class: 'alert alert-warning'}, 'The passwords are shown only now. Download the file, hand each person their own line and then delete it.'),
+      table(['user', 'password'], d.users.map(u => h('tr', {}, h('td', {}, u.user), h('td', {class: 'mono'}, u.password))), ''),
+    ], [button('primary', 'filetype-csv', 'Download CSV', save)]);
+  }});
+}
+// the accounts without a community (shown to relay administrators once there is one)
+function adminsCard(users) {
+  const c = {name: '', users: users.map(u => Object.assign({nodes: 0, max_nodes: 0}, u)), nodes: []};
+  return h('div', {class: 'card comm mb-3'},
+    h('div', {class: 'card-header'}, h('h3', {class: 'h5 mb-0'}, icon('shield-lock'), ' Relay administrators')),
+    h('div', {class: 'card-body'}, usersTable(c).flat()));
 }
 
 // ------------------------------------------------------------------ page
@@ -428,6 +483,7 @@ async function loadCommunity(name) {
   for (const k of ['nodes', 'users', 'routes', 'reservations']) c[k] = c[k] || [];
   return c;
 }
+const showCards = () => $('comms').replaceChildren(...(relayAdmins.length ? [adminsCard(relayAdmins)] : []), ...communities.map(communityCard));
 // keepDialog: refresh the page behind an open dialog
 async function refresh(keepDialog) {
   if (!keepDialog && $('dlg').open) closeDialog();
@@ -441,7 +497,8 @@ async function refresh(keepDialog) {
     stat('success', 'wifi', nodes.filter(n => n.online).length, 'online here'),
     stat('warning', 'people', comms.reduce((sum, c) => sum + c.users.length, 0), 'users'));
   communities = comms;
-  $('comms').replaceChildren(...comms.map(communityCard));
+  relayAdmins = me.community ? [] : (await (await api('GET', 'admins')).json()).users || [];
+  showCards();
 }
 
 // ------------------------------------------------------------------ login
@@ -513,9 +570,36 @@ $('collapseBtn').addEventListener('click', () => {
   const close = communities.some(c => !folded.has(c.name));
   for (const c of communities) if (close) folded.add(c.name); else folded.delete(c.name);
   saveFolded();
-  $('comms').replaceChildren(...communities.map(communityCard));
+  showCards();
 });
+// ------------------------------------------------------------------ downloads
+// file names are those written by packaging/make-downloads.sh
+const DOWNLOADS = [
+  ['windows', 'Windows (x64)', [['Client', 'oneq-client-windows-x64.msi'], ['Relay', 'oneqrelay-windows-amd64.exe'], ['Relay (ARM64)', 'oneqrelay-windows-arm64.exe']]],
+  ['apple', 'macOS', [['Client, Intel', 'oneq-client-macos-x64.tar.gz'], ['Client, Apple Silicon', 'oneq-client-macos-arm64.tar.gz'],
+    ['Relay, Intel', 'oneqrelay-macos-amd64'], ['Relay, Apple Silicon', 'oneqrelay-macos-arm64']]],
+  ['ubuntu', 'Linux (Debian 13)', [['Client .deb', 'oneqclient_amd64.deb'], ['Relay .deb', 'oneqrelay_amd64.deb'], ['Node .deb', 'oneqnode_amd64.deb'],
+    ['Relay, x86-64', 'oneqrelay-linux-amd64'], ['Relay, ARM64', 'oneqrelay-linux-arm64'], ['Node, x86-64', 'oneqnode-linux-amd64'], ['Node, ARM64', 'oneqnode-linux-arm64']]],
+  ['android', 'Android (ARM64)', [['Client .apk', 'oneq-client-android-arm64.apk']]],
+  ['browser-chrome', 'Browser extension', [['Chrome, Edge, Brave', 'oneq-browser-chromium.zip'], ['Firefox', 'oneq-browser-firefox.zip']]],
+];
+const MANUAL = 'https://git.1q.ro/ad-go/oneq/src/branch/main/docs/manual.md';
+let downloadURL = '';
+const link = (href, ...children) => h('a', {href, target: '_blank', rel: 'noopener noreferrer'}, ...children);
+function showDownloads() {
+  openDialog('Downloads', 'download', [
+    ...DOWNLOADS.map(([ico, os, files]) => h('div', {class: 'mb-3'},
+      h('h4', {class: 'h6'}, icon(ico), ' ' + os),
+      h('div', {class: 'list-group'}, files.map(([label, file]) => h('a', {class: 'list-group-item list-group-item-action d-flex justify-content-between gap-2',
+        href: downloadURL + file, rel: 'noopener noreferrer'}, h('span', {}, label), h('span', {class: 'mono text-secondary text-break'}, file)))))),
+    h('p', {class: 'mb-0'}, link(MANUAL, icon('book'), ' Installation and setup manual'), ' · ', link(downloadURL + 'SHA256SUMS', 'SHA256SUMS')),
+  ], []);
+}
+$('dlBtn').addEventListener('click', showDownloads);
 fetch('/admin/api/methods').then(r => r.json()).then(m => {
+  downloadURL = m.downloads || '';
+  if (downloadURL && !downloadURL.endsWith('/')) downloadURL += '/';
+  $('dlBtn').classList.toggle('d-none', !downloadURL);
   $('approvalBox').classList.toggle('d-none', !m.approval);
   $('passwordBox').classList.toggle('d-none', !m.password);
 });

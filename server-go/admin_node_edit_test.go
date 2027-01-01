@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"oneqrelaygo/exportcrypto"
+	"oneqrelay/exportcrypto"
 )
 
 func newTestStoreForNodeEdit(t *testing.T) *Store {

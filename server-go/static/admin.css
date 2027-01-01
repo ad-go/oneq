@@ -22,7 +22,18 @@ body.scoped .global-only, body.readonly .write, body.readonly .actions { display
 dialog { border: 0; border-radius: .75rem; padding: 0; width: min(34rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); box-shadow: 0 1rem 3rem rgba(17, 24, 39, .3); }
 dialog::backdrop { background: rgba(17, 24, 39, .5); }
 .dlg-head { display: flex; justify-content: space-between; align-items: center; padding: .9rem 1rem; border-bottom: 1px solid #e5e7eb; }
-.dlg-body { padding: 1rem; }
+/* fields side by side while there is room, one per row on a phone */
+.dlg-body { padding: 1rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .75rem 1rem; align-items: start; }
+.dlg-body > :not(.fld) { grid-column: 1 / -1; min-width: 0; margin-bottom: 0; }
 .dlg-foot { display: flex; justify-content: flex-end; gap: .5rem; padding: .75rem 1rem 1rem; }
+@media (max-width: 576px) {
+  dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; }
+  .dlg-foot { flex-wrap: wrap; }
+  .dlg-foot .btn { flex: 1 1 8rem; }
+  #toasts { left: 1rem; }
+  .actions { white-space: normal; }
+  .actions .btn { margin-bottom: .25rem; }
+}
+.brandbar .container-xl, #navActions { flex-wrap: wrap; }
 #toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; display: flex; flex-direction: column; gap: .5rem; }
 #toasts .alert { margin: 0; box-shadow: 0 .5rem 1rem rgba(17, 24, 39, .15); }

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	"oneqrelaygo/exportcrypto"
+	"oneqrelay/exportcrypto"
 )
 
 func main() {

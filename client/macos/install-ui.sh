@@ -20,6 +20,9 @@ rm -rf "$APP"
 mkdir -p "$BIN"
 cp "$SCRIPT_DIR/$BIN_NAME" "$BIN/"
 cp "$SCRIPT_DIR/Info.plist" "$APP/Contents/"
+VERSION=$(sed -n 's/^let oneqVersion = "\(.*\)"/\1/p' "$SCRIPT_DIR/$BIN_NAME.swift")
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
 
 echo "Signing ad-hoc (no Apple account needed)..."
 codesign --deep --force --sign - "$APP"

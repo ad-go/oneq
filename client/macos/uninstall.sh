@@ -7,12 +7,10 @@ rm -f "$PLIST"
 rm -rf "$HOME/Applications/oneq.app"
 if [ -x /usr/local/libexec/oneq/oneqclient ]; then
     sudo /usr/local/libexec/oneq/oneqclient service uninstall 2>/dev/null
-    sudo /usr/local/libexec/oneq/oneqclient relay uninstall 2>/dev/null
 fi
 # per-user installation (./install.sh --user)
 UB="$HOME/Library/Application Support/oneq/bin"
 if [ -x "$UB/oneqclient" ]; then
-    "$UB/oneqclient" relay uninstall --user 2>/dev/null
     rm -rf "$UB"; rm -f "$HOME/.local/bin/oneqclient"
 fi
 if [ -d /usr/local/libexec/oneq ] || [ -e /usr/local/bin/oneqclient ]; then   # a system-wide installation (asks for the administrator password)

@@ -16,7 +16,7 @@ import (
 // status-code handling actually match nodes.go's handleAnnounce/handleChallenge on the wire.
 func TestAnnounceAgainstRealRelay(t *testing.T) {
 	dir := t.TempDir()
-	relayBin := filepath.Join(dir, "oneqrelay-go-test.exe")
+	relayBin := filepath.Join(dir, "oneqrelay-test.exe")
 	build := exec.Command("go", "build", "-o", relayBin, ".")
 	build.Dir = ".." // server-go root, where the relay's main package lives
 	if out, err := build.CombinedOutput(); err != nil {

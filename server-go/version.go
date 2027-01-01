@@ -58,4 +58,5 @@ package main
 // 0.12.0: collapsible communities, user management; approver accounts cannot be disabled or deleted.
 // 0.13.1: the enrollment is recorded beside the database (the TOTP directory is read-only under systemd).
 // 0.14.0: community accounts log in to /admin (own community only, own TOTP).
-const Version = "0.14.0"
+// 0.15.0: the program is called oneqrelay; /admin has a Downloads page.
+const Version = "0.15.0"

@@ -1,16 +1,19 @@
-# build: the installers, one folder per system
+# build
 
-`collect.sh` copies the **already compiled** installers here and writes `SHA256SUMS`. The files are committed to git together with `SHA256SUMS`; rebuild and run `collect.sh` before committing a new version.
+Aici se adună pachetele construite. Nu sunt în git: se publică în directorul de descărcări și în depozitul apt.
 
-| Folder | Contents | Built with |
+| Director | Conținut | Construit cu |
 |---|---|---|
-| `windows/` | `oneq-node-windows-x64.msi` | `cargo build --release -p oneq-core --bin oneqclient` and `--lib`; `cd client/app && flutter build windows --release`; copy `client/target/release/oneq_core.dll` into `client/app/build/windows/x64/runner/Release/`; `python client/windows/build-msi.py --appdir <Release folder> --out client/dist-packages/oneq-node-windows-x64.msi` |
-| `macos/` | `oneq-node-macos-arm64.tar.gz`, `oneq-node-macos-x64.tar.gz` (`oneq-macos/`: `install.sh`, `uninstall.sh`, `oneqclient-ARCH`) | `client/macos/cross-build.sh` (do not run `cargo` or commit meanwhile) |
-| `android/` | `app-release.apk` (arm64, signed with the debug key) | `cargo ndk -t arm64-v8a build --release -p oneq-core --lib`, copy `liboneq_core.so` to `client/app/android/app/src/main/jniLibs/arm64-v8a/`, `cd client/app && flutter build apk --release` |
-| `debian/` | `oneqclient`, `oneqrelay-go`, `oneqnode-go` `.deb` (also published on `https://apt.1q.ro`) | Linux binaries, then `packaging/build-debs.sh BINDIR build/debian` on Debian 13 |
-| `browser/` | `oneq-browser-chromium-VERSION.zip`, `oneq-browser-firefox-VERSION.zip`, `store-listing/` | `client/browser/build-store.py` (run by `collect.sh`) |
+| `windows/` | `oneq-node-windows-x64.msi` | `cargo build --release -p oneq-core` și `flutter build windows --release` în `client/`, apoi `client/windows/build-msi.py` |
+| `macos/` | `oneq-node-macos-{arm64,x64}.tar.gz` | `client/macos/cross-build.sh` (rulează singur: rescrie temporar `core/Cargo.toml`) |
+| `android/` | `app-release.apk` | `cargo ndk` + `flutter build apk --release` |
+| `debian/` | `oneqclient`, `oneqrelay`, `oneqnode-go` | `packaging/build-debs.sh BINDIR build/debian` pe Debian 13 |
+| `browser/` | extensiile Chromium și Firefox | `client/browser/build-store.py` |
 
-    bash build/collect.sh            # VERSION=0.0.1 by default
-    sha256sum -c build/SHA256SUMS    # from the build/ folder
+Publicare:
 
-Details of each build: [client/README.md](../client/README.md). The installers are not code-signed; the extension zips are not signed or uploaded (see `client/browser/store/PUBLISHING.md`).
+    bash build/collect.sh                      # adună pachetele și scrie build/SHA256SUMS
+    bash packaging/make-downloads.sh OUT       # toate fișierele de descărcat, cu releul și nodul compilate pentru fiecare sistem
+    reprepro -b REPO includedeb trixie build/debian/PACHET.deb    # pe gazda depozitului apt
+
+Conținutul lui `OUT` se copiază în directorul servit la adresa din `-download-url`.

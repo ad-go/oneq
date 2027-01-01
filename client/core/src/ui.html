@@ -132,6 +132,7 @@ async function refresh() {
     if (!filled) { fill(s.settings); filled = true; $('os-hint').textContent = s.os === 'macos' ? 'Connect asks for your administrator password once (the node runs as a system service).' : s.os === 'windows' ? 'Run oneqclient ui from an elevated prompt: the node runs as a Windows service.' : 'Connect asks for administrator rights (pkexec).'; }
     const snap = s.snapshot || {}, up = (snap.peers || []).filter(p => p.session).length;
     let label = 'not installed', cls = '';
+    $('start').hidden = !!s.running; $('stop').hidden = !s.running;
     if (s.installed && !s.running) label = 'service stopped';
     if (s.running) { label = snap.state || 'running'; cls = snap.state === 'connected' && up > 0 ? 'on' : 'mid'; }
     $('state').textContent = label; $('badge').firstChild.className = 'dot ' + cls;

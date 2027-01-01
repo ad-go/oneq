@@ -4,7 +4,6 @@
 set -u
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
-VERSION=${VERSION:-0.0.7}
 put() { # SOURCE DESTINATION-DIR
     if [ -f "$1" ]; then cp -f "$1" "$2/" && echo "ok       $2/$(basename "$1")"; else echo "MISSING  $1"; fi
 }
@@ -15,7 +14,7 @@ for pair in "arm64:arm64" "x64:x86_64"; do
     tag=${pair%%:*}; arch=${pair##*:}; bin="$ROOT/client/macos/dist/oneqclient-$arch"
     if [ -f "$bin" ]; then
         t=$(mktemp -d); mkdir "$t/oneq-macos"
-        cp "$bin" "$ROOT/client/macos/install.sh" "$ROOT/client/macos/uninstall.sh" "$t/oneq-macos/"
+        cp "$bin" "$ROOT"/client/macos/{install.sh,uninstall.sh,install-ui.sh,onequi.swift,Info.plist} "$t/oneq-macos/"
         chmod 755 "$t/oneq-macos/"*
         tar --mode=755 -C "$t" -czf "macos/oneq-node-macos-$tag.tar.gz" oneq-macos && echo "ok       macos/oneq-node-macos-$tag.tar.gz"
         rm -rf "$t"

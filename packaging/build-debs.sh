@@ -1,11 +1,10 @@
 #!/bin/bash
 # Builds the Debian packages (amd64, Debian 13) from already compiled Linux binaries:
 #   BINDIR/oneqclient      cargo build --release -p oneq-core --bin oneqclient          (on Debian 13)
-#   BINDIR/oneqrelay-go    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build  (server-go)
+#   BINDIR/oneqrelay    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build  (server-go)
 #   BINDIR/oneqnode-go     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build  (server-go/node)
 #   packaging/build-debs.sh BINDIR OUTDIR        -> OUTDIR/*.deb   (needs dpkg-deb)
-# Each package has the version of its component. The Go packages are not called oneqrelay/oneqnode on purpose:
-# those names belong to the removed Python packages, whose configuration the Go programs do not read.
+# Each package has the version of its component.
 set -euo pipefail
 BIN=$(cd "${1:?usage: build-debs.sh BINDIR OUTDIR}" && pwd)
 mkdir -p "${2:?}"
@@ -28,7 +27,9 @@ Version: $ver
 Architecture: amd64
 Maintainer: oneq <k@1q.ro>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: $depends
+Depends: $depends${6:+
+Conflicts: $6
+Replaces: $6}
 Section: net
 Priority: optional
 Description: $summary
@@ -95,10 +96,10 @@ Configuration: /etc/oneq-client/client.json. State: /etc/oneq-client/status.json
 EOF
 
 # ---------------------------------------------------------------- relay
-unit_dir oneqrelay-go
-cat > "$WORK/oneqrelay-go/usr/lib/systemd/system/oneqrelay-go.service" <<'EOF'
+unit_dir oneqrelay
+cat > "$WORK/oneqrelay/usr/lib/systemd/system/oneqrelay.service" <<'EOF'
 [Unit]
-Description=oneqrelay-go (federated registry and relay of the oneq mesh)
+Description=oneqrelay (federated registry and relay of the oneq mesh)
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/oneq/relay-go.env
@@ -108,7 +109,7 @@ EnvironmentFile=/etc/oneq/relay-go.env
 StateDirectory=oneq/relay-go
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/oneq/relay-go
-ExecStart=/usr/bin/oneqrelay-go $ONEQRELAY_ARGS
+ExecStart=/usr/bin/oneqrelay $ONEQRELAY_ARGS
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
@@ -120,13 +121,13 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 EOF
-cat > "$WORK/oneqrelay-go/usr/share/doc/oneqrelay-go/README.Debian" <<'EOF'
+cat > "$WORK/oneqrelay/usr/share/doc/oneqrelay/README.Debian" <<'EOF'
 Create /etc/oneq/relay-go.env (mode 0600) with the options on one line, for example:
 
   ONEQRELAY_ARGS=-addr :8443 -origin r1 -community lan/10.10.0.0/24 -tls-cert /etc/oneq/tls.crt -tls-key /etc/oneq/tls.key -stun-port 3478 -require-pop
 
-then: sudo systemctl enable --now oneqrelay-go
-The database and its master key are kept in /var/lib/oneq/relay-go. All options: oneqrelay-go -help.
+then: sudo systemctl enable --now oneqrelay
+The database and its master key are kept in /var/lib/oneq/relay-go. All options: oneqrelay -help.
 EOF
 
 # ---------------------------------------------------------------- node
@@ -162,7 +163,7 @@ EOF
 
 package oneqclient "$(version "$SRC/client/core/Cargo.toml")" "libc6 (>= 2.39), iproute2, ca-certificates" \
     "client (node) of the oneq post-quantum mesh" oneqclient.service
-package oneqrelay-go "$(version "$SRC/server-go/version.go")" "ca-certificates" \
-    "federated registry and relay of the oneq post-quantum mesh" oneqrelay-go.service
+package oneqrelay "$(version "$SRC/server-go/version.go")" "ca-certificates" \
+    "federated registry and relay of the oneq post-quantum mesh" oneqrelay.service oneqrelay-go
 package oneqnode-go "$(version "$SRC/server-go/node/version.go")" "iproute2, ca-certificates" \
     "layer-2 (TAP) node of the oneq post-quantum mesh" 'oneqnode-go@*.service'

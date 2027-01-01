@@ -1,5 +1,6 @@
 // Logins to /admin with a community account. Such a session sees and (role admin) manages that community
-// only; the relay administrator (the admin password, or a login approved by a oneq client) keeps everything.
+// only; the relay administrator (the admin password, a login approved by a oneq client, or an account with no
+// community and role admin) keeps everything.
 // Every community account has its own TOTP secret, replicated between federated relays, encrypted with a key
 // derived from the federation secret.
 package main
@@ -69,10 +70,22 @@ func checkScopeToken(secret []byte, store *Store, token string, now time.Time) (
 		return adminScope{}, false
 	}
 	acc, err := store.GetUser(d.C, d.U)
-	if err != nil || acc == nil || acc.Disabled || acc.TokGen != d.G {
+	if err != nil || acc == nil || acc.Disabled || acc.TokGen != d.G || (d.C == "" && acc.Role != "admin") {
 		return adminScope{}, false
 	}
 	return adminScope{Comm: d.C, User: d.U, Role: acc.Role}, true
+}
+
+// isRelayAdmin accepts the configured administrator's token and that of an account with no community.
+func isRelayAdmin(cfg *adminConfig, token string) bool {
+	if checkAdminToken(cfg.secret, token, time.Now()) {
+		return true
+	}
+	if cfg.store == nil {
+		return false
+	}
+	scope, ok := checkScopeToken(cfg.secret, cfg.store, token, time.Now())
+	return ok && scope.Comm == ""
 }
 
 // requireScoped lets the relay administrator through, and a community account as far as it may go: its own
@@ -82,7 +95,7 @@ func requireScoped(cfg *adminConfig, protected []string, next http.HandlerFunc) 
 	return func(w http.ResponseWriter, req *http.Request) {
 		token, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 		token = strings.TrimSpace(token)
-		if ok && checkAdminToken(cfg.secret, token, time.Now()) {
+		if ok && isRelayAdmin(cfg, token) {
 			next(w, req)
 			return
 		}
@@ -242,7 +255,7 @@ func communityLogin(cfg *adminConfig, guard *loginGuard, w http.ResponseWriter, 
 		http.Error(w, msg, http.StatusUnauthorized)
 	}
 	acc, err := cfg.store.GetUser(comm, user)
-	if err != nil || acc == nil || acc.Disabled || !checkPassword(acc.Hash, password) {
+	if err != nil || acc == nil || acc.Disabled || (comm == "" && acc.Role != "admin") || !checkPassword(acc.Hash, password) {
 		fail("invalid credentials")
 		return
 	}
@@ -256,7 +269,11 @@ func communityLogin(cfg *adminConfig, guard *loginGuard, w http.ResponseWriter, 
 	if code == "" {
 		out := map[string]any{}
 		if !enrolled {
-			if out, err = enrollment(secret, comm+"/"+user, req.Host); err != nil {
+			label := comm + "/" + user
+			if comm == "" {
+				label = "relay/" + user
+			}
+			if out, err = enrollment(secret, label, req.Host); err != nil {
 				http.Error(w, "cannot make the QR code", http.StatusInternalServerError)
 				return
 			}

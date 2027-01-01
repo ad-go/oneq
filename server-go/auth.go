@@ -125,6 +125,9 @@ func (a *authStore) addUser(comm, user, password, role string) error {
 }
 
 func (a *authStore) login(comm, user, password string) (string, bool) {
+	if comm == "" { // relay administrators are for /admin only
+		return "", false
+	}
 	acc, err := a.store.GetUser(comm, user)
 	if err != nil || acc == nil || acc.Disabled || !checkPassword(acc.Hash, password) {
 		return "", false

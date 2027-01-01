@@ -24,6 +24,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _noteIsError = false;
   String _service = '';
   bool _svcBusy = false;
+  bool _svcRunning = false; // decides which of Start / Stop is offered
+  Timer? _svcTimer;
 
   OneqController get c => widget.c;
   bool get _locked => c.active || c.busy;
@@ -37,7 +39,16 @@ class _SettingsPageState extends State<SettingsPage> {
     _name = TextEditingController(text: c.settings.name);
     _ca = TextEditingController(text: c.settings.ca);
     _password = TextEditingController(text: c.password);
-    if (Platform.isWindows || Platform.isMacOS) _refreshService();
+    if (Platform.isWindows || Platform.isMacOS) {
+      _refreshService();
+      _svcTimer = Timer.periodic(const Duration(seconds: 3), (_) => _refreshService());
+    }
+  }
+
+  @override
+  void dispose() {
+    _svcTimer?.cancel();
+    super.dispose();
   }
 
   void _readForm() {
@@ -145,7 +156,13 @@ class _SettingsPageState extends State<SettingsPage> {
   // ------------------------------------------------------------------ background service (desktop)
   Future<void> _refreshService() async {
     final st = await DesktopService.readStatus();
-    if (mounted) setState(() => _service = st == null ? 'not running' : 'running (${st.state})');
+    final running = st != null && st.state != 'stopped';
+    if (mounted) {
+      setState(() {
+        _svcRunning = running;
+        _service = running ? 'running (${st.state})' : 'not running';
+      });
+    }
   }
 
   Future<void> _svcAction(String what) async {
@@ -333,8 +350,8 @@ class _SettingsPageState extends State<SettingsPage> {
             Text('Keeps the node connected from boot, even when nobody is logged in and this window is closed.\nStatus: $_service'),
             const SizedBox(height: 8),
             Wrap(spacing: 8, runSpacing: 8, children: [
-              OutlinedButton(onPressed: _svcBusy ? null : () => _svcAction('start'), child: const Text('Start')),
-              OutlinedButton(onPressed: _svcBusy ? null : () => _svcAction('stop'), child: const Text('Stop')),
+              if (!_svcRunning) OutlinedButton(onPressed: _svcBusy ? null : () => _svcAction('start'), child: const Text('Start')),
+              if (_svcRunning) OutlinedButton(onPressed: _svcBusy ? null : () => _svcAction('stop'), child: const Text('Stop')),
               OutlinedButton(onPressed: _svcBusy ? null : () => _svcAction('uninstall'), child: const Text('Uninstall')),
             ]),
           ],

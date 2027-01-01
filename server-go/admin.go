@@ -30,7 +30,7 @@ import (
 	"strings"
 	"time"
 
-	"oneqrelaygo/exportcrypto"
+	"oneqrelay/exportcrypto"
 
 	"rsc.io/qr"
 )
@@ -146,7 +146,8 @@ func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
-		if body.Community != "" {
+		// a community account, or an administrator account with no community
+		if body.Community != "" || (body.Username != cfg.user && cfg.store != nil) {
 			communityLogin(cfg, guard, w, req, body.Community, body.Username, body.Password, body.Totp)
 			return
 		}
@@ -199,7 +200,7 @@ func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 func requireAdmin(cfg *adminConfig, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		auth := req.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "Bearer ") || !checkAdminToken(cfg.secret, strings.TrimSpace(auth[7:]), time.Now()) {
+		if !strings.HasPrefix(auth, "Bearer ") || !isRelayAdmin(cfg, strings.TrimSpace(auth[7:])) {
 			http.Error(w, "invalid or expired token", http.StatusUnauthorized)
 			return
 		}
@@ -660,8 +661,30 @@ func handleAdminCommDel(store *Store, protected ...string) http.HandlerFunc {
 }
 
 // --- users of a community: POST .../users, PUT/DELETE .../users/{user} ---
+// The same handlers serve /admin/api/admins, where the community is empty.
 
-func handleAdminUserAdd(store *Store) http.HandlerFunc {
+func handleAdminRelayAdmins(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		list, err := store.ListUsers("")
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		enrolled, err := store.enrolledUsers("")
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
+		users := []map[string]any{}
+		for _, u := range list {
+			users = append(users, map[string]any{"user": u.User, "role": u.Role, "disabled": u.Disabled, "totp": enrolled[u.User]})
+		}
+		writeJSON(w, map[string]any{"users": users})
+	}
+}
+
+// reserved: names an account without a community may not take (the configured administrator).
+func handleAdminUserAdd(store *Store, reserved ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")
 		var body struct {
@@ -685,7 +708,13 @@ func handleAdminUserAdd(store *Store) http.HandlerFunc {
 			role = "user"
 		}
 		maxNodes := 5
-		if body.MaxNodes != nil {
+		if comm == "" { // a relay administrator: no community, so no nodes
+			if role != "admin" || slices.Contains(reserved, body.User) {
+				http.Error(w, "without a community only another administrator (role admin) can be made", http.StatusBadRequest)
+				return
+			}
+			maxNodes = 0
+		} else if body.MaxNodes != nil {
 			maxNodes = *body.MaxNodes
 		}
 		if maxNodes < 0 || maxNodes > 10000 {
@@ -729,7 +758,7 @@ func handleAdminUserEdit(store *Store, protected ...string) http.HandlerFunc {
 			http.Error(w, "unknown user", http.StatusNotFound)
 			return
 		}
-		if body.Role != nil && *body.Role != "user" && *body.Role != "admin" {
+		if body.Role != nil && (*body.Role != "user" && *body.Role != "admin" || comm == "" && *body.Role != "admin") {
 			http.Error(w, "bad role", http.StatusBadRequest)
 			return
 		}

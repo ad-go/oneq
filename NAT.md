@@ -88,14 +88,12 @@ fall back to the relay for NAT reasons. `--no-ipv6` (`ipv6 = no`) switches this 
 The STUN codec (RFC 5389 + change-port) and server (three UDP sockets on the relay) live in `server-go/stun.go`; node-side classification, `can_punch` and the reachability probe live in
 `server-go/node/nat.go` (Go) and `client/core/src/nat.rs` (Rust) — same constants, same RFC 5769 test vector. The registry stores `nat` in the presence record (`{type, mapped, inbound}` plus, when present,
 `delta` (port step of a symmetric NAT, +-1..64), `cgnat` and `via` (`pcp|natpmp|upnp`); replicated, with a TTL; the relay lets no other keys through). `can_punch` takes prediction and the second NAT into
-account (`nat.rs::can_punch_ex`, the Go node's equivalent); port mapping to the router (PCP/NAT-PMP/UPnP) is implemented in `client/core/src/portmap.rs` only (not ported to the Go node). The filtering
+account (`nat.rs::can_punch_ex`, the Go node's equivalent); port mapping to the router (PCP/NAT-PMP/UPnP) is implemented in `client/core/src/portmap.rs` only (the Go node has none). The filtering
 test comes from a port the nodes never send to: otherwise the NAT would let the answer through, and an extra unsolicited packet would move the next mapping. The punch rounds are a pattern of the relay's
 clock (`PUNCH_PERIOD`, `PUNCH_CYCLE`, `PUNCH_ATTEMPTS`, `PUNCH_OFFSETS`), identical across implementations; without a measured clock the node tries continuously.
 
 ## Tests
 
-* The Linux network-namespace/nftables NAT simulation suite (classification of open, port-restricted, symmetric, cone and blocked UDP; real node pairs across all role combinations, including Rust <->
-  Rust) was part of the Python node's test suite and was removed with it; there is no equivalent for the Go node yet.
 * Unit tests: Go `server-go/node/nat_test.go`, `server-go/node/nat_linux_test.go`, `server-go/stun_test.go`; Rust `nat.rs`, `portmap.rs`, `engine.rs`, `client.rs`: PCP / NAT-PMP / UPnP against simulated
   gateways on loopback (including hostile answers: foreign control URL, foreign LOCATION, non-LAN device, refusals, old routers), prediction and second-NAT rules, punch decisions, a real dual-stack
   socket, effective NAT.
