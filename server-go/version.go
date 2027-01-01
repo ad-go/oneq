@@ -53,4 +53,7 @@ package main
 // 0.10.0: -admin-approvers, /admin logins confirmed from the operator's oneq clients (approval.go).
 // 0.10.1: -trusted-proxy, so the approval shows and limits the real client address behind a reverse proxy.
 // 0.11.0: the admin page is built from static/ (Bootstrap) and manages communities.
-const Version = "0.11.0"
+// 0.13.0: /admin asks a user name and password, then the code; the TOTP secret is offered as a QR code until
+// the first accepted code.
+// 0.12.0: collapsible communities, user management; approver accounts cannot be disabled or deleted.
+const Version = "0.13.0"

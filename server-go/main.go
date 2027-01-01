@@ -157,6 +157,7 @@ func main() {
 	community := flag.String("community", "oneq/10.10.0.0/24", "comm/subnet to ensure exists at startup, e.g. oneq/10.10.0.0/24")
 	seedUser := flag.String("seed-user", "", "comm/user/password/role to create at startup for testing, e.g. oneq/admin/test123/admin")
 	stunPort := flag.Int("stun-port", 0, "UDP port for the STUN service (0 = disabled); uses stunPort, stunPort+1 (alt), stunPort+2 (change)")
+	flag.StringVar(&adminUser, "admin-user", "admin", "user name asked at the /admin login, with the password")
 	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled). Never pass a real password this way; use -admin-password-file instead for anything but a quick local test.")
 	adminPasswordFile := flag.String("admin-password-file", "", "file containing the admin page password, one line (oneqrelay.py's load_admin_password format: mode 600, at least 12 chars); takes precedence over -admin-password")
 	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional). Never pass a real secret this way; use -admin-totp-file instead.")
@@ -190,6 +191,9 @@ func main() {
 	runAsServiceOrForeground(func() { runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community,
 		seedUser, stunPort, adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, trustedProxy, requirePoP, tlsCert, tlsKey) })
 }
+
+// adminUser is the name asked at the /admin login (-admin-user).
+var adminUser string
 
 func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community, seedUser *string, stunPort *int,
 	adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, trustedProxy *string, requirePoP *bool, tlsCert, tlsKey *string) {
@@ -313,6 +317,11 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	}
 	adminTotpResolved := *adminTotp
 	if *adminTotpFile != "" {
+		if adminPasswordResolved != "" {
+			if err := ensureAdminTOTPFile(*adminTotpFile); err != nil {
+				log.Fatalf("-admin-totp-file: %v", err)
+			}
+		}
 		adminTotpResolved, err = loadAdminTOTPFile(*adminTotpFile)
 		if err != nil {
 			log.Fatalf("-admin-totp-file: %v", err)
@@ -323,7 +332,10 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		approv.proxies = parseProxies(*trustedProxy)
 	}
 	if adminPasswordResolved != "" || approv != nil {
-		acfg := &adminConfig{password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret}
+		acfg := &adminConfig{user: adminUser, password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret}
+		if *adminTotpFile != "" {
+			acfg.enrollFile = *adminTotpFile + ".enrolled"
+		}
 		mux.HandleFunc("GET /admin/", handleAdminPage())
 		mux.Handle("GET /admin/static/", handleAdminStatic())
 		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
@@ -344,7 +356,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		if approv != nil {
 			for account := range approv.approvers {
 				comm, _, _ := strings.Cut(account, "/")
-				protected = append(protected, comm)
+				protected = append(protected, comm, account)
 			}
 		}
 		mux.HandleFunc("GET /admin/api/overview", requireAdmin(acfg, handleAdminOverview(store, reg)))
@@ -353,8 +365,8 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("PUT /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommEdit(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommDel(store, protected...)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/users", requireAdmin(acfg, handleAdminUserAdd(store)))
-		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserEdit(store)))
-		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserDel(store)))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserEdit(store, protected...)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserDel(store, protected...)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/nodes", requireAdmin(acfg, handleAdminAddNode(store, fpm)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/reservations/{name}", requireAdmin(acfg, handleAdminDeleteReservation(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(store)))

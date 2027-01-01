@@ -19,6 +19,7 @@ body { background: linear-gradient(160deg, #f3f0ff 0%, #eef8ff 55%, #f0fff6 100%
 td, th { vertical-align: middle; }
 th { font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: #64748b; }
 .mono { font-family: var(--bs-font-monospace); font-size: .85rem; }
+.fold-title { cursor: pointer; }
 .actions { white-space: nowrap; text-align: right; }
 .actions .btn { margin-left: .25rem; }
 

@@ -8,6 +8,9 @@
 package main
 
 import (
+	"errors"
+	"encoding/base32"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -73,6 +76,24 @@ func loadAdminPasswordFile(path string) (string, error) {
 // recovery codes and the persisted last-used-step replay protection aren't ported (totp.go's
 // header already documents that gap; this only extends it to read the secret from this file
 // format instead of requiring it on the command line).
+// ensureAdminTOTPFile makes a new secret when the file does not exist yet; the login page then offers it as a
+// QR code.
+func ensureAdminTOTPFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	key := make([]byte, 20)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	return json.NewEncoder(f).Encode(map[string]string{"secret": base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(key)})
+}
+
 func loadAdminTOTPFile(path string) (string, error) {
 	if err := checkSecretFileMode(path); err != nil {
 		return "", err

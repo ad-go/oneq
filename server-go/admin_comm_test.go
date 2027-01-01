@@ -63,3 +63,43 @@ func TestAdminCommunityCrud(t *testing.T) {
 		t.Fatalf("directory listing: %d", w.Code)
 	}
 }
+
+func TestAdminApproverAccountProtected(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "r.db"), filepath.Join(dir, "k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.CreateCommunity("main", "10.20.0.0/24", 1220, 10); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /admin/api/c/{comm}/users", handleAdminUserAdd(store))
+	mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", handleAdminUserEdit(store, "main/boss"))
+	mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", handleAdminUserDel(store, "main/boss"))
+	call := func(method, path, body string) int {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w.Code
+	}
+	for _, name := range []string{"boss", "ana"} {
+		if code := call("POST", "/admin/api/c/main/users", `{"user":"`+name+`","password":"test-only-password"}`); code != 200 {
+			t.Fatalf("add %s: %d", name, code)
+		}
+	}
+	for _, c := range []struct {
+		method, user, body string
+		want               int
+	}{
+		{"PUT", "boss", `{"disabled":true}`, 409},
+		{"DELETE", "boss", "", 409},
+		{"PUT", "boss", `{"disabled":false,"max_nodes":3}`, 200},
+		{"PUT", "ana", `{"disabled":true}`, 200},
+		{"DELETE", "ana", "", 200},
+	} {
+		if code := call(c.method, "/admin/api/c/main/users/"+c.user, c.body); code != c.want {
+			t.Fatalf("%s %s %s: %d, want %d", c.method, c.user, c.body, code, c.want)
+		}
+	}
+}

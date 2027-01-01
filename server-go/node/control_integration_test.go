@@ -101,7 +101,7 @@ func TestControlChannelAgainstRealRelay(t *testing.T) {
 	t.Cleanup(func() { conn.Close() })
 
 	// --- admin login, then push-config, then confirm the node's socket gets it ---
-	loginBody, _ := json.Marshal(map[string]string{"password": adminPassword})
+	loginBody, _ := json.Marshal(map[string]string{"username": "admin", "password": adminPassword})
 	loginResp, err := http.Post("http://"+addr+"/admin/api/login", "application/json", bytes.NewReader(loginBody))
 	if err != nil {
 		t.Fatalf("admin login: %v", err)

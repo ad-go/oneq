@@ -15,6 +15,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"os"
+	"log"
+	"encoding/base64"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -27,6 +30,8 @@ import (
 	"time"
 
 	"oneqrelaygo/exportcrypto"
+
+	"rsc.io/qr"
 )
 
 // nameRe mirrors meshdb.NAME_RE: community and user names.
@@ -70,9 +75,12 @@ func checkAdminToken(secret []byte, token string, now time.Time) bool {
 }
 
 type adminConfig struct {
+	user       string
 	password   string
 	totpSecret string // empty = no second factor required
 	secret     []byte
+	// where the first accepted code is recorded; empty = the secret is never shown (given by -admin-totp-secret)
+	enrollFile string
 }
 
 // directAccess reports a login made straight to a private address of this host (mesh or LAN), not
@@ -87,9 +95,39 @@ func directAccess(req *http.Request) bool {
 	return ip != nil && (ip.IsPrivate() || ip.IsLoopback()) && req.TLS == nil && req.Header.Get("X-Forwarded-Proto") != "https"
 }
 
+// enrolled reports that a code made from this secret was accepted before, so the secret is not shown again.
+// The file holds a hash of the secret: a new secret is offered anew.
+func (cfg *adminConfig) enrolled() bool {
+	if cfg.enrollFile == "" {
+		return true
+	}
+	raw, err := os.ReadFile(cfg.enrollFile)
+	return err == nil && strings.TrimSpace(string(raw)) == secretFingerprint(cfg.totpSecret)
+}
+
+func secretFingerprint(secret string) string {
+	sum := sha256.Sum256([]byte("oneq-totp-enrolled:" + secret))
+	return hex.EncodeToString(sum[:])
+}
+
+// enrollment is what the second login step shows until the first accepted code: the secret as a QR code
+// and as text. Only someone who already gave the right name and password gets it.
+func (cfg *adminConfig) enrollment(host string) (map[string]any, error) {
+	uri := totpOtpauthURI(cfg.totpSecret, cfg.user+"@"+host, "oneq relay")
+	code, err := qr.Encode(uri, qr.M)
+	if err != nil {
+		return nil, err
+	}
+	code.Scale = 5
+	return map[string]any{"qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG()), "secret": cfg.totpSecret}, nil
+}
+
+// handleAdminLogin is asked twice when a code is needed: with name and password, answered by
+// {"totp_required": true} (plus the enrollment, the first time), then again with the code. Nothing is kept
+// between the two.
 func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
-		var body struct{ Password, Totp string }
+		var body struct{ Username, Password, Totp string }
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
@@ -100,21 +138,42 @@ func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 			http.Error(w, "too many failures, retry later", http.StatusTooManyRequests)
 			return
 		}
-		if subtle.ConstantTimeCompare([]byte(body.Password), []byte(cfg.password)) != 1 {
+		userOK := subtle.ConstantTimeCompare([]byte(body.Username), []byte(cfg.user))
+		passOK := subtle.ConstantTimeCompare([]byte(body.Password), []byte(cfg.password))
+		if userOK&passOK != 1 {
 			guard.failure(key)
 			http.Error(w, "invalid credentials", http.StatusUnauthorized)
 			return
 		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		if cfg.totpSecret != "" && !directAccess(req) {
+			if body.Totp == "" {
+				out := map[string]any{}
+				if !cfg.enrolled() {
+					var err error
+					if out, err = cfg.enrollment(req.Host); err != nil {
+						http.Error(w, "cannot make the QR code", http.StatusInternalServerError)
+						return
+					}
+				}
+				out["totp_required"] = true
+				json.NewEncoder(w).Encode(out)
+				return
+			}
 			if totpMatch(cfg.totpSecret, body.Totp, time.Now(), -1) < 0 {
 				guard.failure(key)
-				http.Error(w, "invalid or missing TOTP code", http.StatusUnauthorized)
+				http.Error(w, "invalid TOTP code", http.StatusUnauthorized)
 				return
+			}
+			if !cfg.enrolled() {
+				if err := os.WriteFile(cfg.enrollFile, []byte(secretFingerprint(cfg.totpSecret)+"\n"), 0o600); err != nil {
+					log.Printf("admin TOTP: cannot record the enrollment, the QR code stays on offer: %v", err)
+				}
 			}
 		}
 		guard.success(key)
 		tok := makeAdminToken(cfg.secret, time.Now())
-		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"token": tok, "expires_in": int(adminTokenTTL.Seconds())})
 	}
 }
@@ -612,7 +671,7 @@ func handleAdminUserAdd(store *Store) http.HandlerFunc {
 			http.Error(w, "bad max_nodes (0-10000)", http.StatusBadRequest)
 			return
 		}
-		if !nameRe.MatchString(body.User) || (role != "user" && role != "admin") || len(body.Password) < 8 {
+		if !nameRe.MatchString(body.User) || body.User == "." || body.User == ".." || (role != "user" && role != "admin") || len(body.Password) < 8 {
 			http.Error(w, "bad user name, role or password (min 8 chars)", http.StatusBadRequest)
 			return
 		}
@@ -630,7 +689,9 @@ func handleAdminUserAdd(store *Store) http.HandlerFunc {
 	}
 }
 
-func handleAdminUserEdit(store *Store) http.HandlerFunc {
+// protected ("community/user", see handleAdminCommDel): the accounts that approve logins to this page can be
+// neither disabled nor deleted from it.
+func handleAdminUserEdit(store *Store, protected ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, user := req.PathValue("comm"), req.PathValue("user")
 		var body struct {
@@ -653,6 +714,10 @@ func handleAdminUserEdit(store *Store) http.HandlerFunc {
 		}
 		if body.MaxNodes != nil && (*body.MaxNodes < 0 || *body.MaxNodes > 10000) {
 			http.Error(w, "bad max_nodes (0-10000)", http.StatusBadRequest)
+			return
+		}
+		if body.Disabled != nil && *body.Disabled && slices.Contains(protected, comm+"/"+user) {
+			http.Error(w, "this account approves admin logins: it cannot be disabled", http.StatusConflict)
 			return
 		}
 		if body.Role != nil || body.MaxNodes != nil {
@@ -687,11 +752,15 @@ func handleAdminUserEdit(store *Store) http.HandlerFunc {
 	}
 }
 
-func handleAdminUserDel(store *Store) http.HandlerFunc {
+func handleAdminUserDel(store *Store, protected ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, user := req.PathValue("comm"), req.PathValue("user")
 		if existing, err := store.GetUser(comm, user); err != nil || existing == nil {
 			http.Error(w, "unknown user", http.StatusNotFound)
+			return
+		}
+		if slices.Contains(protected, comm+"/"+user) {
+			http.Error(w, "this account approves admin logins: it cannot be deleted", http.StatusConflict)
 			return
 		}
 		if n, err := store.CountNodesByOwner(comm, user); err != nil {
@@ -763,6 +832,7 @@ func handleAdminComm(store *Store, reg *registry, protected ...string) http.Hand
 		for _, u := range users {
 			usersOut = append(usersOut, map[string]any{
 				"user": u.User, "role": u.Role, "disabled": u.Disabled, "max_nodes": u.MaxNodes, "nodes": u.NumNodes,
+				"protected": slices.Contains(protected, comm+"/"+u.User),
 			})
 		}
 		nodes, err := store.ListNodes(comm)
