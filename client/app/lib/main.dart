@@ -228,6 +228,12 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    // first start: nothing to show here yet, go straight to the import
+    if (!c.settings.isConfigured) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openSettings();
+      });
+    }
     _password.text = c.password;
     c.addListener(_changed);
   }
@@ -252,7 +258,7 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final s = c.snap;
     final cs = Theme.of(context).colorScheme;
-    final configured = c.settings.relayList.isNotEmpty && c.settings.community.isNotEmpty && c.settings.user.isNotEmpty;
+    final configured = c.settings.isConfigured;
     return PopScope(
       canPop: !Platform.isAndroid || !c.active,
       onPopInvoked: (didPop) {
@@ -282,7 +288,7 @@ class _HomePageState extends State<HomePage> {
                 child: ListTile(
                   leading: const Icon(Icons.info_outline),
                   title: const Text('Set up the connection'),
-                  subtitle: const Text('Open Settings to enter the relay, community and user, or import a settings file.'),
+                  subtitle: const Text('Open Settings to import a settings file.'),
                   onTap: _openSettings,
                 ),
               )

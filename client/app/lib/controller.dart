@@ -33,6 +33,9 @@ class Settings {
 
   List<String> get relayList => relays.split(RegExp(r'[\s,]+')).where((s) => s.isNotEmpty).toList();
 
+  /// The connection details are there; until then the only thing offered is importing them.
+  bool get isConfigured => relayList.isNotEmpty && community.isNotEmpty && user.isNotEmpty;
+
   Map<String, dynamic> toJson() => {
         'relays': relayList,
         'community': community,

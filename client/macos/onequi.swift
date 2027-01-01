@@ -2,7 +2,7 @@ import Cocoa
 
 // Version shown in the window titles. Single source for this app; keep equal to the crate version
 // (client/core/Cargo.toml) and the Flutter pubspec, which are the project's canonical version numbers.
-let oneqVersion = "0.0.8"
+let oneqVersion = "0.0.9"
 
 // MARK: - FlippedView (top→bottom layout in scroll views)
 class FlippedView: NSView { override var isFlipped: Bool { true } }
@@ -140,6 +140,8 @@ final class SettingsVC: NSViewController {
     let svcStartBtn = NSButton(); let svcStopBtn = NSButton(); let svcUninstallBtn = NSButton()
 
     var onBack: (() -> Void)?
+    private var content: NSView?
+    private var builtConfigured = false
 
     init(api: OneqAPI, state: OState) { self.api = api; self.state = state; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
@@ -196,6 +198,8 @@ final class SettingsVC: NSViewController {
         ])
 
         // build fields directly into docFV (one layer, no extra wrapper)
+        content = docFV
+        builtConfigured = state.settings.configured
         buildUI(in: docFV)
         fillForm()
         refreshService()
@@ -204,6 +208,12 @@ final class SettingsVC: NSViewController {
     @objc func goBack() { onBack?() }
 
     func fillForm() {
+        // the page has two shapes (only the import, or everything but it): rebuild when that changes
+        if let c = content, builtConfigured != state.settings.configured {
+            c.subviews.forEach { $0.removeFromSuperview() }
+            builtConfigured = state.settings.configured
+            buildUI(in: c)
+        }
         let s = state.settings
         let locked = state.active || state.busy
         relaysField.string   = s.relaysText
@@ -421,6 +431,30 @@ final class SettingsVC: NSViewController {
             let s = NSStackView(views: views); s.spacing = spacing; s.alignment = .centerY; return s
         }
 
+        importFileBtn.title = "Import from file…"; importFileBtn.bezelStyle = .rounded; importFileBtn.target = self; importFileBtn.action = #selector(doImportFile)
+        importClipBtn.title = "Paste from clipboard"; importClipBtn.bezelStyle = .rounded; importClipBtn.target = self; importClipBtn.action = #selector(doImportClipboard)
+
+        func finish() {
+            noteLabel.isHidden = true; noteLabel.font = .systemFont(ofSize: 12); noteLabel.maximumNumberOfLines = 3
+            addV(noteLabel, spacing: 12)
+            // bottom spacer — pins container height for scroll
+            let bottom = NSView(); bottom.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(bottom)
+            NSLayoutConstraint.activate([
+                bottom.topAnchor.constraint(equalTo: cursor!.bottomAnchor, constant: p),
+                bottom.heightAnchor.constraint(equalToConstant: 1),
+                bottom.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                bottom.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+        }
+
+        // nothing set up yet: only the import
+        if !state.settings.configured {
+            addV(hrow([importFileBtn, importClipBtn]), spacing: p)
+            finish()
+            return
+        }
+
         // ── Connection ──────────────────────────────────────────────────────
         addV(head("Connection"), spacing: p)
         addV(lbl("Relays (https://host:port, one per line)"), spacing: 10)
@@ -455,20 +489,17 @@ final class SettingsVC: NSViewController {
         saveBtn.target = self; saveBtn.action = #selector(doSave)
         addV(saveBtn, spacing: 12)
 
-        // ── Export / Import ─────────────────────────────────────────────────
+        // ── Export ──────────────────────────────────────────────────────────
         divider()
-        addV(head("Export and import"), spacing: p)
-        addV(sub("The exported file is encrypted with your account password. Importing asks for the same password."), spacing: 4)
+        addV(head("Export"), spacing: p)
+        addV(sub("The exported file is encrypted with your account password."), spacing: 4)
 
         chk("Include this device's node key (keeps its address; moves the identity)", withKeyChk)
         addV(withKeyChk, spacing: 10)
 
         exportFileBtn.title = "Export to file…"; exportFileBtn.bezelStyle = .rounded; exportFileBtn.target = self; exportFileBtn.action = #selector(doExportFile)
         exportClipBtn.title = "Copy to clipboard"; exportClipBtn.bezelStyle = .rounded; exportClipBtn.target = self; exportClipBtn.action = #selector(doExportClipboard)
-        importFileBtn.title = "Import from file…"; importFileBtn.bezelStyle = .rounded; importFileBtn.target = self; importFileBtn.action = #selector(doImportFile)
-        importClipBtn.title = "Paste from clipboard"; importClipBtn.bezelStyle = .rounded; importClipBtn.target = self; importClipBtn.action = #selector(doImportClipboard)
         addV(hrow([exportFileBtn, exportClipBtn]), spacing: 6)
-        addV(hrow([importFileBtn, importClipBtn]), spacing: 6)
 
         // ── Background service ──────────────────────────────────────────────
         divider()
@@ -484,18 +515,7 @@ final class SettingsVC: NSViewController {
         svcUninstallBtn.identifier = NSUserInterfaceItemIdentifier("uninstall")
         addV(hrow([svcStartBtn, svcStopBtn, svcUninstallBtn]), spacing: 6)
 
-        noteLabel.isHidden = true; noteLabel.font = .systemFont(ofSize: 12); noteLabel.maximumNumberOfLines = 3
-        addV(noteLabel, spacing: 12)
-
-        // bottom spacer — pins container height for scroll
-        let bottom = NSView(); bottom.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(bottom)
-        NSLayoutConstraint.activate([
-            bottom.topAnchor.constraint(equalTo: cursor!.bottomAnchor, constant: p),
-            bottom.heightAnchor.constraint(equalToConstant: 1),
-            bottom.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            bottom.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
+        finish()
     }
 }
 
@@ -513,6 +533,12 @@ final class RootVC: NSViewController {
         settVC.onBack         = { [weak self] in self?.showMain() }
         settVC.onChanged      = { [weak self] in self?.mainVC.fetchStatus() }
         showMain()
+        // first start: nothing set up, go straight to the import
+        api.get("api/status") { [weak self] j in
+            guard let self = self, let j = j else { return }
+            if let fa = j["settings"] as? [String:Any] { self.state.settings = OSettings.fromJSON(fa) }
+            if !self.state.settings.configured { self.showSettings() }
+        }
     }
 
     func showMain() {
@@ -627,7 +653,7 @@ final class MainVC: NSViewController {
         configCard.fillColor = .controlBackgroundColor; configCard.contentViewMargins = .zero
         let configIcon = NSTextField(labelWithString: "ℹ️"); configIcon.font = .systemFont(ofSize: 20)
         let configTitle = mklbl("Set up the connection", 13, .semibold)
-        let configSub   = mklbl("Open Settings to enter the relay, community and user, or import a settings file.", 12, color: .secondaryLabelColor)
+        let configSub   = mklbl("Open Settings to import a settings file.", 12, color: .secondaryLabelColor)
         configSub.maximumNumberOfLines = 0; configSub.lineBreakMode = .byWordWrapping
         let cRow = NSStackView(views: [configIcon]); cRow.orientation = .horizontal; cRow.spacing = 10; cRow.alignment = .top
         let cText = NSStackView(views: [configTitle, configSub]); cText.orientation = .vertical; cText.spacing = 3; cText.alignment = .leading

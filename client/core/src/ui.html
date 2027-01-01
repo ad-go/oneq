@@ -29,6 +29,9 @@
   pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px; max-height:220px; overflow:auto; font-size:12px; white-space:pre-wrap; }
   #note { margin-top:10px; min-height:1.2em; } .err { color:var(--err); } .ok { color:var(--ok); }
   .muted { color:var(--muted); font-size:13px; }
+  /* nothing set up yet: only the import; once set up: everything but the import */
+  body.setup main > header, body.setup #update-banner, body.setup .cfg, body.setup:not(.installed) #status { display:none; }
+  body:not(.setup) .imp { display:none; }
   #update-banner { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 12px; margin-bottom:12px; border:1px solid var(--line); border-radius:8px; background:var(--card); font-size:13px; }
   #update-banner[hidden] { display:none; }
   #update-banner button, #update-banner a { padding:3px 10px; font-size:13px; }
@@ -36,7 +39,7 @@
   #upd-text { flex:1; min-width:12em; }
 </style>
 </head>
-<body>
+<body class="setup">
 <main>
   <header><h1>oneq</h1><div id="badge"><span class="dot"></span><span id="state">…</span></div></header>
 
@@ -59,7 +62,7 @@
     </div>
   </section>
 
-  <section>
+  <section class="cfg">
     <h2>Connection</h2>
     <label for="relays">Relays (https://host:port, one per line)</label>
     <textarea id="relays" spellcheck="false"></textarea>
@@ -79,7 +82,7 @@
     <p class="muted" id="os-hint"></p>
   </section>
 
-  <section>
+  <section class="cfg">
     <h2>Updates</h2>
     <div class="check"><input type="checkbox" id="upd-auto"><label for="upd-auto" style="margin:0;color:var(--fg);font-size:14px">Check for updates automatically</label></div>
     <p class="muted">Looks at GitHub for a newer release (no personal data is sent). Downloads are verified with SHA-256 and never installed automatically.</p>
@@ -87,14 +90,14 @@
   </section>
 
   <section>
-    <h2>Export and import</h2>
-    <p class="muted">The exported file is encrypted with your account password (type it above) and contains it. Importing asks for the same password.</p>
-    <div class="check"><input type="checkbox" id="x-key"><label for="x-key" style="margin:0;color:var(--fg);font-size:14px">Include this device's node key (keeps its address; moves the identity)</label></div>
+    <h2 class="cfg">Export</h2>
+    <p class="muted cfg">The exported file is encrypted with your account password (type it above) and contains it.</p>
+    <div class="check cfg"><input type="checkbox" id="x-key"><label for="x-key" style="margin:0;color:var(--fg);font-size:14px">Include this device's node key (keeps its address; moves the identity)</label></div>
     <div class="row">
-      <button id="export">Export to file</button>
-      <button id="copy">Copy to clipboard</button>
-      <button id="import-file">Import from file…</button>
-      <button id="paste">Paste and import</button>
+      <button id="export" class="cfg">Export to file</button>
+      <button id="copy" class="cfg">Copy to clipboard</button>
+      <button id="import-file" class="imp">Import from file…</button>
+      <button id="paste" class="imp">Paste and import</button>
       <input type="file" id="file" accept=".json,application/json" hidden>
     </div>
   </section>
@@ -123,6 +126,9 @@ let filled = false, last = null;
 async function refresh() {
   try {
     const s = await api('status'); last = s;
+    const c = s.settings || {};
+    document.body.classList.toggle('setup', !((c.relays || []).length && c.community && c.user));
+    document.body.classList.toggle('installed', !!s.installed);
     if (!filled) { fill(s.settings); filled = true; $('os-hint').textContent = s.os === 'macos' ? 'Connect asks for your administrator password once (the node runs as a system service).' : s.os === 'windows' ? 'Run oneqclient ui from an elevated prompt: the node runs as a Windows service.' : 'Connect asks for administrator rights (pkexec).'; }
     const snap = s.snapshot || {}, up = (snap.peers || []).filter(p => p.session).length;
     let label = 'not installed', cls = '';

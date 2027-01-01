@@ -9,7 +9,7 @@ import 'controller.dart';
 import 'desktop_service.dart';
 import 'egress.dart';
 
-/// Settings window: connection details, export/import, and (Windows) the background service.
+/// Settings window: only the import until the connection is set up; then the details, the export and the background service.
 class SettingsPage extends StatefulWidget {
   final OneqController c;
   const SettingsPage({super.key, required this.c});
@@ -162,6 +162,22 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // ------------------------------------------------------------------ UI
+  Widget _noteText(ColorScheme cs) => Padding(
+        padding: const EdgeInsets.only(top: 16),
+        child: SelectableText(_note!, style: TextStyle(color: _noteIsError ? cs.error : cs.primary)),
+      );
+
+  /// Nothing is set up yet: only the import (from a file, or pasted: a phone exports to the clipboard).
+  Widget _importOnly(ColorScheme cs) => ListView(padding: const EdgeInsets.all(16), children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          FilledButton.icon(
+              onPressed: _locked ? null : () => _import(_readFile), icon: const Icon(Icons.file_download_outlined), label: const Text('Import from file…')),
+          OutlinedButton.icon(
+              onPressed: _locked ? null : () => _import(_readClipboard), icon: const Icon(Icons.paste), label: const Text('Paste from clipboard')),
+        ]),
+        if (_note != null) _noteText(cs),
+      ]);
+
   Widget _field(TextEditingController t, String label, {int lines = 1, bool secret = false}) => Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: TextField(
@@ -181,7 +197,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: SafeArea(
-        child: ListView(padding: const EdgeInsets.all(16), children: [
+        child: !c.settings.isConfigured ? _importOnly(cs) : ListView(padding: const EdgeInsets.all(16), children: [
           if (_locked)
             const Card(child: ListTile(leading: Icon(Icons.info_outline), title: Text('Disconnect to change the connection settings.'))),
           Text('Connection', style: Theme.of(context).textTheme.titleMedium),
@@ -296,9 +312,9 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 8),
           Align(alignment: Alignment.centerLeft, child: FilledButton(onPressed: _locked ? null : _save, child: const Text('Save'))),
           const Divider(height: 40),
-          Text('Export and import', style: Theme.of(context).textTheme.titleMedium),
+          Text('Export', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 4),
-          const Text('The exported file is encrypted with your account password (type it above) and contains it. Importing asks for the same password.'),
+          const Text('The exported file is encrypted with your account password (type it above) and contains it.'),
           CheckboxListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
@@ -309,11 +325,6 @@ class _SettingsPageState extends State<SettingsPage> {
           Wrap(spacing: 8, runSpacing: 8, children: [
             if (desktop) OutlinedButton.icon(onPressed: _exportFile, icon: const Icon(Icons.file_upload_outlined), label: const Text('Export to file…')),
             OutlinedButton.icon(onPressed: _exportClipboard, icon: const Icon(Icons.copy), label: const Text('Copy to clipboard')),
-            // also on Android: the system file picker (the pasted-text route is unreliable for a certificate typed on a phone)
-            OutlinedButton.icon(
-                onPressed: _locked ? null : () => _import(_readFile), icon: const Icon(Icons.file_download_outlined), label: const Text('Import from file…')),
-            OutlinedButton.icon(
-                onPressed: _locked ? null : () => _import(_readClipboard), icon: const Icon(Icons.paste), label: const Text('Paste from clipboard')),
           ]),
           if (Platform.isWindows || Platform.isMacOS) ...[
             const Divider(height: 40),
@@ -327,11 +338,7 @@ class _SettingsPageState extends State<SettingsPage> {
               OutlinedButton(onPressed: _svcBusy ? null : () => _svcAction('uninstall'), child: const Text('Uninstall')),
             ]),
           ],
-          if (_note != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 16),
-              child: SelectableText(_note!, style: TextStyle(color: _noteIsError ? cs.error : cs.primary)),
-            ),
+          if (_note != null) _noteText(cs),
         ]),
       ),
     );
