@@ -56,4 +56,5 @@ package main
 // 0.13.0: /admin asks a user name and password, then the code; the TOTP secret is offered as a QR code until
 // the first accepted code.
 // 0.12.0: collapsible communities, user management; approver accounts cannot be disabled or deleted.
-const Version = "0.13.0"
+// 0.13.1: the enrollment is recorded beside the database (the TOTP directory is read-only under systemd).
+const Version = "0.13.1"

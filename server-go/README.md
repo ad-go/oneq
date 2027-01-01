@@ -68,7 +68,7 @@ continuing to register correctly under these new checks (see `node/README.md`).
   disabled or deleted either.
 - `/admin` password login asks a user name (`-admin-user`, default `admin`) and the password, then the TOTP code.
   Until the first accepted code the second step shows the secret as a QR code (recorded in
-  `<totp file>.enrolled`; delete that file to be offered it again): until then the password alone reveals the
+  `admin-totp.enrolled` beside the database; delete that file to be offered it again): until then the password alone reveals the
   secret, so do the first login right after installing. A missing `-admin-totp-file` is created with a new
   secret. Direct private-address access still needs no code.
   Node edit (name/owner/IP/MAC, `AdminUpdateNode`), exit-node toggling, routed-network management

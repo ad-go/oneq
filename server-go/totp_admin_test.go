@@ -42,6 +42,16 @@ func TestAdminTOTPIsAskedExceptOnDirectPrivateAccess(t *testing.T) {
 	}
 }
 
+func TestEnrollMarkerNeedsAWritableDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if got := enrollMarker(dir); got != filepath.Join(dir, "admin-totp.enrolled") {
+		t.Fatalf("marker: %q", got)
+	}
+	if got := enrollMarker(filepath.Join(dir, "missing")); got != "" {
+		t.Fatalf("unwritable directory: %q", got)
+	}
+}
+
 func TestAdminTOTPEnrollment(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "admin.totp")
 	if err := ensureAdminTOTPFile(file); err != nil {

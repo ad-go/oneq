@@ -19,6 +19,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -334,7 +335,8 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	if adminPasswordResolved != "" || approv != nil {
 		acfg := &adminConfig{user: adminUser, password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret}
 		if *adminTotpFile != "" {
-			acfg.enrollFile = *adminTotpFile + ".enrolled"
+			// beside the database: the one directory a sandboxed service is sure to be able to write
+			acfg.enrollFile = enrollMarker(filepath.Dir(*dbPath))
 		}
 		mux.HandleFunc("GET /admin/", handleAdminPage())
 		mux.Handle("GET /admin/static/", handleAdminStatic())

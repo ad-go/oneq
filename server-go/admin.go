@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"os"
+	"path/filepath"
 	"log"
 	"encoding/base64"
 	"embed"
@@ -93,6 +94,19 @@ func directAccess(req *http.Request) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && (ip.IsPrivate() || ip.IsLoopback()) && req.TLS == nil && req.Header.Get("X-Forwarded-Proto") != "https"
+}
+
+// enrollMarker names the file in dir that records the enrollment. If dir cannot be written the answer is
+// empty, which keeps the secret hidden: an offer that can never be recorded would never end.
+func enrollMarker(dir string) string {
+	probe, err := os.CreateTemp(dir, ".enroll-probe-*")
+	if err != nil {
+		log.Printf("admin TOTP: %s is not writable, the QR code is not offered: %v", dir, err)
+		return ""
+	}
+	probe.Close()
+	os.Remove(probe.Name())
+	return filepath.Join(dir, "admin-totp.enrolled")
 }
 
 // enrolled reports that a code made from this secret was accepted before, so the secret is not shown again.
