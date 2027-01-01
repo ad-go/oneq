@@ -5,12 +5,36 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+// The window of the copy that is already running: the runner's class and a title starting with "oneq".
+BOOL CALLBACK ShowRunningWindow(HWND window, LPARAM) {
+  wchar_t cls[64] = {0}, title[64] = {0};
+  ::GetClassNameW(window, cls, 63);
+  ::GetWindowTextW(window, title, 63);
+  if (wcscmp(cls, L"FLUTTER_RUNNER_WIN32_WINDOW") != 0 || wcsncmp(title, L"oneq", 4) != 0) {
+    return TRUE;
+  }
+  ::ShowWindow(window, ::IsIconic(window) ? SW_RESTORE : SW_SHOW);
+  ::SetForegroundWindow(window);
+  return FALSE;
+}
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
+  }
+
+  // one icon in the tray: a second start only brings the window of the first one up
+  ::CreateMutexW(nullptr, FALSE, L"Local\\oneq-app");
+  if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+    ::EnumWindows(ShowRunningWindow, 0);
+    return EXIT_SUCCESS;
   }
 
   // Initialize COM, so that it is available for use in the library and/or

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'controller.dart';
+import 'autostart.dart';
 import 'desktop_service.dart';
 import 'egress.dart';
 
@@ -301,6 +302,17 @@ class _SettingsPageState extends State<SettingsPage> {
               title: const Text('Start hidden in the tray'),
               value: c.settings.startHidden,
               onChanged: (v) => setState(() => c.settings.startHidden = v),
+            ),
+          if (Platform.isWindows)
+            SwitchListTile(
+              title: const Text('Open in the tray at sign-in'),
+              subtitle: const Text('Needed for a login confirmation to bring this window up by itself.'),
+              value: c.settings.openAtSignIn,
+              onChanged: (v) async {
+                setState(() => c.settings.openAtSignIn = v);
+                await c.save();
+                await applyOpenAtSignIn(v);
+              },
             ),
           SwitchListTile(
             title: const Text('Start at boot'),

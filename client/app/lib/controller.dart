@@ -24,6 +24,8 @@ class Settings {
   /// name of the exit node to route all internet traffic through (empty = disabled)
   String exitNode = '';
   bool startHidden = false;
+  /// Windows: start in the tray at sign-in
+  bool openAtSignIn = true;
   /// Android: keep the (encrypted) connection config so the node starts at boot / as always-on VPN
   bool autoStart = false;
   /// Android: serve SOCKS5 to the devices on this phone's hotspot (stays on this device, not exported)
@@ -46,6 +48,7 @@ class Settings {
         'accept_routes': acceptRoutes,
         'exit_node': exitNode,
         'start_hidden': startHidden,
+        'open_at_sign_in': openAtSignIn,
         'auto_start': autoStart,
         'update_check': updateCheck,
       };
@@ -74,6 +77,7 @@ class Settings {
     s.acceptRoutes = j['accept_routes'] == true;
     s.exitNode = (j['exit_node'] is String) ? j['exit_node'] as String : '';
     s.startHidden = j['start_hidden'] == true;
+    s.openAtSignIn = j['open_at_sign_in'] != false;
     s.autoStart = j['auto_start'] == true;
     s.updateCheck = j['update_check'] != false;
     return s;

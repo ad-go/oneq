@@ -6,6 +6,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'autostart.dart';
 import 'controller.dart';
 import 'core.dart';
 import 'egress.dart';
@@ -20,7 +21,7 @@ bool get isDesktop => Platform.isWindows || Platform.isMacOS || Platform.isLinux
 /// The window/app title, from the package version (pubspec `version`), so it can never drift from the real build.
 String appTitle = 'oneq';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   appTitle = 'oneq ${(await PackageInfo.fromPlatform()).version}';
   await controller.load();
@@ -28,7 +29,9 @@ Future<void> main() async {
   if (isDesktop) {
     await windowManager.ensureInitialized();
     await windowManager.setPreventClose(true); // the close button hides the window; the tray keeps the app alive
-    final hidden = controller.settings.startHidden;
+    // --tray: started at sign-in
+    final hidden = args.contains('--tray') || controller.settings.startHidden;
+    if (controller.settings.isConfigured) unawaited(applyOpenAtSignIn(controller.settings.openAtSignIn));
     await windowManager.waitUntilReadyToShow(WindowOptions(size: const Size(520, 760), minimumSize: const Size(380, 520), title: appTitle), () async {
       if (!hidden) {
         await windowManager.show();
@@ -63,7 +66,10 @@ class TrayHandler with TrayListener, WindowListener {
   Future<void> _refresh() async {
     // a login waiting for a confirmation brings the window up, once for each request
     final fresh = controller.approvals.where((a) => _seenLogins.add(a.key)).toList();
-    if (fresh.isNotEmpty) await _show();
+    if (fresh.isNotEmpty) {
+      navigatorKey.currentState?.popUntil((r) => r.isFirst); // the request is shown on the first page
+      await _show();
+    }
     final ext = Platform.isWindows ? 'ico' : 'png';
     final icon = 'assets/tray_$_state.$ext';
     if (icon != _icon) {
@@ -88,8 +94,12 @@ class TrayHandler with TrayListener, WindowListener {
   }
 
   Future<void> _show() async {
+    if (await windowManager.isMinimized()) await windowManager.restore();
     await windowManager.show();
+    // Windows does not let a program in the background take the focus; this still puts the window on top
+    await windowManager.setAlwaysOnTop(true);
     await windowManager.focus();
+    await windowManager.setAlwaysOnTop(false);
   }
 
   @override

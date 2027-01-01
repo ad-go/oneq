@@ -49,7 +49,10 @@
          oneqclient.exe knows how to do it; a service that was never installed is not an error. The configuration and the data stay. -->
     <CustomAction Id="RemoveNodeService" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]oneqclient.exe&quot; service uninstall" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="RemoveRelayService" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]oneqclient.exe&quot; relay uninstall" Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- the sign-in task the app registers for itself -->
+    <CustomAction Id="RemoveTrayTask" Directory="INSTALLFOLDER" ExeCommand="&quot;[System64Folder]schtasks.exe&quot; /delete /tn oneq-tray /f" Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
+      <Custom Action="RemoveTrayTask" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="RemoveNodeService" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <?if $(Relay) = "yes" ?>
       <Custom Action="RemoveRelayService" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />

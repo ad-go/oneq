@@ -2,7 +2,7 @@ import Cocoa
 
 // Version shown in the window titles. Single source for this app; keep equal to the crate version
 // (client/core/Cargo.toml) and the Flutter pubspec, which are the project's canonical version numbers.
-let oneqVersion = "0.0.10"
+let oneqVersion = "0.0.11"
 
 // MARK: - FlippedView (top→bottom layout in scroll views)
 class FlippedView: NSView { override var isFlipped: Bool { true } }

@@ -186,7 +186,7 @@ oneqclient service install --relay https://relay.example.org --community casa --
 oneqclient service status
 ```
 
-Sau din interfață: pornești **oneq**, completezi setările ori imporți fișierul, apeși **Connect**. Un clic pe pictograma din tray deschide fereastra, clic dreapta deschide meniul.
+Sau din interfață: pornești **oneq**, completezi setările ori imporți fișierul, apeși **Connect**. Un clic pe pictograma din tray deschide fereastra, clic dreapta deschide meniul. Aplicația pornește în tray la autentificarea în Windows (**Open in the tray at sign-in** în setări) și se deschide singură când un login în `/admin` așteaptă confirmarea.
 Dezinstalare: `oneqclient service uninstall`, apoi din Setări → Aplicații.
 
 ### 4.2 macOS (10.15 sau mai nou)
