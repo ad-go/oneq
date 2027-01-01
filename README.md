@@ -7,9 +7,46 @@ Instalarea clienților (Windows, macOS, Debian, Android), cu exemple de comenzi:
 
 ## Pachete Debian
 
-Pachetele Debian `oneqrelay`/`oneqnode` (și scripturile de construire/semnare a depozitului apt pentru ele) au fost scoase o dată cu implementarea Python pe care o împachetau; nu există încă un
-echivalent pentru `server-go`/`server-go/node`. Mecanica generică de depozit apt (`packaging/make-repo.sh`, `packaging/sign-repo.sh`, `packaging/repo-test.sh`) a rămas și poate servi pachete .deb
-construite din Go, odată create.
+Depozit apt: `https://apt.1q.ro` (Debian 13 „trixie”, amd64). Adăugare, o singură dată (verifică amprenta cheii înainte de a continua):
+
+```bash
+sudo apt-get install -y curl ca-certificates gpg
+sudo curl -fsSL https://apt.1q.ro/oneq-archive-keyring.gpg -o /usr/share/keyrings/oneq-archive-keyring.gpg
+gpg --show-keys /usr/share/keyrings/oneq-archive-keyring.gpg      # 6A7B DD9E 2F2D 1AF9 DD7D  A6D8 8DEB 9C42 5EBB E9A2
+sudo tee /etc/apt/sources.list.d/oneq.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://apt.1q.ro
+Suites: trixie
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/oneq-archive-keyring.gpg
+EOF
+sudo apt-get update
+```
+
+| Pachet | Ce conține | Serviciu |
+|---|---|---|
+| `oneqclient` | clientul (nodul TUN), ca pe Windows și macOS | `oneqclient.service` |
+| `oneqrelay-go` | relay-ul federat (`server-go`) | `oneqrelay-go.service` |
+| `oneqnode-go` | nodul L2/TAP (`server-go/node`) | `oneqnode-go@INTERFATA.service` |
+
+Client:
+
+```bash
+sudo apt-get install oneqclient
+(umask 077; read -rsp 'Parola contului: ' p; echo "$p" > pass.txt)
+sudo oneqclient service install --relay https://x.1q.ro --relay https://y.1q.ro --community oneq --user alice --password-file pass.txt
+sudo systemctl enable --now oneqclient
+rm pass.txt
+```
+
+Relay și nod: `sudo apt-get install oneqrelay-go` sau `oneqnode-go`, apoi configurația din `/usr/share/doc/<pachet>/README.Debian`. Instalarea nu pornește și nu activează nimic; `apt-get upgrade` repornește serviciile deja pornite.
+
+Pachetele `oneqrelay`, `oneqnode` și `oneq-server` din același depozit sunt vechile variante Python, care nu mai sunt întreținute: nu le instala. Pachetele Go au alte nume pentru că nu citesc configurația celor vechi.
+
+Construire și publicare: binarele Linux, apoi `packaging/build-debs.sh BINDIR OUT` și, pe gazda depozitului, `reprepro -b /srv/apt/oneq includedeb trixie FIȘIER.deb`. Copiile publicate sunt și în `build/debian/`.
+
+---
 
 ## Rețea oneq: pornire rapidă
 

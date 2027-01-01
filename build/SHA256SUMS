@@ -4,3 +4,6 @@ a36aff35a6fb92c5a02f04d4ea142858f487326d94b17d262d3b6dc2bce07908 *./browser/oneq
 8360ded830fbac748e84b85ffb3f0ebd90bf33d81f49a77a86efce5f99b227ac *./macos/oneq-node-macos-arm64.tar.gz
 a185cbaa391a4bae707d6d784db1246b81d32c9f7184684562dc01caceeab54a *./macos/oneq-node-macos-x64.tar.gz
 ccb892d4af0dddd53e0aba24c15761113c83b4f26bc3f32feeb14f6a73bc5324 *./windows/oneq-node-windows-x64.msi
+32b55b8483180d953c60524abb85d58371deb4e91510d70486b2ebc0fa84d99b *./debian/oneqclient_0.0.9_amd64.deb
+2a3acab428317acfd088335aae371433726db241801a1df65e3a2b021d5bd1e7 *./debian/oneqnode-go_0.4.0_amd64.deb
+60d4ceb9a2bc489ab9238f1d552793f39d4579b4fd1cbad9e6c1cf10620ec3a8 *./debian/oneqrelay-go_0.10.1_amd64.deb

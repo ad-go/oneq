@@ -105,7 +105,7 @@ Python relay/node source) were removed along with that Python implementation; ev
 |---|---|
 | Windows (x64) | `oneq-node-windows-x64.msi` |
 | macOS (Apple Silicon / Intel) | `oneq-node-macos-arm64.tar.gz`, `oneq-node-macos-x64.tar.gz` |
-| Debian 13 (amd64) | not currently built (the Python-based `.deb`s were removed; no Go-based package exists yet) |
+| Debian 13 (amd64) | `oneqclient` from `https://apt.1q.ro` (see [Debian 13](#debian-13-amd64)) |
 
 **Windows installer** (MSI, WiX 5, `windows/oneq.wxs`, `windows/build-msi.py`): per machine, to `%ProgramFiles%\oneq` (`INSTALLFOLDER=...` changes it, `msiexec /i FILE /qn` is silent),
 adds `oneqclient` to the system PATH (a separate feature) and a Start menu entry for the app. Uninstalling removes the files, the PATH entry and the shortcut, and takes the `oneq`
@@ -168,9 +168,38 @@ if Gatekeeper blocks the first start, open the app with right click > Open. Remo
 
 ### Debian 13 (amd64)
 
-The `oneqnode`/`oneqrelay`/`oneq-server` Debian packages were built from the Python relay/node source and removed along with it (`packaging/build-debs.sh`, deleted); there is no
-Go-based `.deb` yet, so there is currently no package install path on Debian. Build and run `server-go/node` from source instead (see `server-go/node/README.md`). The routed-networks
-gateway role still needs a node that forwards packets (`deploy/oneq-gateway`, implementation-agnostic) — the Rust client itself does not forward packets.
+Add the apt repository once (check the key fingerprint before going on):
+
+```bash
+sudo apt-get install -y curl ca-certificates gpg
+sudo curl -fsSL https://apt.1q.ro/oneq-archive-keyring.gpg -o /usr/share/keyrings/oneq-archive-keyring.gpg
+gpg --show-keys /usr/share/keyrings/oneq-archive-keyring.gpg      # 6A7B DD9E 2F2D 1AF9 DD7D  A6D8 8DEB 9C42 5EBB E9A2
+sudo tee /etc/apt/sources.list.d/oneq.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://apt.1q.ro
+Suites: trixie
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/oneq-archive-keyring.gpg
+EOF
+sudo apt-get update
+```
+
+Then install the client and join:
+
+```bash
+sudo apt-get install oneqclient
+(umask 077; read -rsp 'Account password: ' p; echo "$p" > pass.txt)
+sudo oneqclient service install --relay https://x.1q.ro --relay https://y.1q.ro --community oneq --user alice --password-file pass.txt --accept-routes
+sudo systemctl enable --now oneqclient
+rm pass.txt
+journalctl -u oneqclient -f      # state; /etc/oneq-client/status.json has the same as JSON
+```
+
+There is no desktop window on Linux; `oneqclient ui` opens the settings page in a browser. Upgrade with `sudo apt-get update && sudo apt-get upgrade`,
+remove with `sudo apt-get remove oneqclient` (settings and keys in `/etc/oneq-client` stay).
+
+The routed-networks gateway role needs a node that forwards packets (`oneqnode-go` with `-manage-nat`, or `deploy/oneq-gateway`); the Rust client does not forward packets.
 
 ### Android (arm64)
 

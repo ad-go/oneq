@@ -5,7 +5,7 @@ Python source). Run after: cargo build --release, flutter build windows, macos/c
   oneq-node-macos-x64.tar.gz     the same for Intel
   oneq-browser-extension-windows.zip  install.ps1 / uninstall.ps1 + the Chrome/Brave/Edge/Firefox extension
   oneq-browser-extension-unix.tar.gz  install.sh / uninstall.sh + the extension
-Debian: no package is currently built here (the Python-based oneqnode/oneqrelay/oneq-server .deb's and packaging/build-debs.sh were removed with the Python source).
+Debian packages are built by packaging/build-debs.sh, not here.
 """
 import os
 import shutil
