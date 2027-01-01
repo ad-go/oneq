@@ -325,6 +325,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	if adminPasswordResolved != "" || approv != nil {
 		acfg := &adminConfig{password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret}
 		mux.HandleFunc("GET /admin/", handleAdminPage())
+		mux.Handle("GET /admin/static/", handleAdminStatic())
 		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
 		mux.HandleFunc("GET /admin/api/methods", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]bool{"password": adminPasswordResolved != "", "approval": approv != nil})
@@ -339,11 +340,18 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 			mux.HandleFunc("POST /v1/c/{comm}/nodes/{nid}/approvals/{id}", requireAuth(auth, approv.handleDecide(store, guard)))
 			log.Printf("admin logins can be approved by %d account(s)", len(approv.approvers))
 		}
+		protected := []string{commParts[0]}
+		if approv != nil {
+			for account := range approv.approvers {
+				comm, _, _ := strings.Cut(account, "/")
+				protected = append(protected, comm)
+			}
+		}
 		mux.HandleFunc("GET /admin/api/overview", requireAdmin(acfg, handleAdminOverview(store, reg)))
-		mux.HandleFunc("GET /admin/api/c/{comm}", requireAdmin(acfg, handleAdminComm(store, reg)))
+		mux.HandleFunc("GET /admin/api/c/{comm}", requireAdmin(acfg, handleAdminComm(store, reg, protected...)))
 		mux.HandleFunc("POST /admin/api/communities", requireAdmin(acfg, handleAdminCommAdd(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommEdit(store)))
-		mux.HandleFunc("DELETE /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommDel(store)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommDel(store, protected...)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/users", requireAdmin(acfg, handleAdminUserAdd(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserEdit(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserDel(store)))

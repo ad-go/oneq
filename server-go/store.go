@@ -307,7 +307,7 @@ func (s *Store) DeleteCommunity(name string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"users", "nodes", "routes", "relay_grants"} {
+	for _, t := range []string{"users", "nodes", "routes", "reservations", "relay_grants"} {
 		if _, err := tx.Exec("DELETE FROM "+t+" WHERE comm = ?", name); err != nil {
 			return err
 		}

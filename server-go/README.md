@@ -61,11 +61,13 @@ continuing to register correctly under these new checks (see `node/README.md`).
 
 ## What's not implemented
 
-- The admin page's own HTML has no forms yet for community CRUD or relay-delegation APIs above —
-  they're reachable (and were verified) over HTTP, just not clickable in `adminHTML` (`admin.go`).
+- The admin page (`static/`, built into the binary: Bootstrap 5.3.9 and Bootstrap Icons 1.13.2, MIT, no CDN,
+  strict Content-Security-Policy) has forms for communities, accounts, nodes, reservations, pending
+  enrollments and routes. Relay delegation and federation peers are still API-only. The community given by
+  `-community` and those of the `-admin-approvers` accounts cannot be deleted.
   Node edit (name/owner/IP/MAC, `AdminUpdateNode`), exit-node toggling, routed-network management
-  (CIDR via a node) and user accounts (add/edit role-maxnodes-password-disabled/delete,
-  `renderUsers`) *are* in the page now: each node row has "edit"/"download"/"delete", edit opens a
+  (CIDR via a node) and user accounts (add/edit role-maxnodes-password-disabled/delete)
+  *are* in the page: each node row has "edit"/"download"/"delete", edit opens a
   dedicated view (not `prompt()`), and owner fields on node edit and pending-approve are dropdowns
   of the community's real accounts rather than free text. Fixed alongside the dropdowns:
   `handleAdminEditNode` never checked the new owner actually exists or had quota left (only format-
@@ -192,7 +194,7 @@ GOOS=linux   GOARCH=amd64 go build -o oneqrelay-go-linux .   # or darwin/amd64, 
 - With `-admin-password`, the admin page can also manage communities/users
   (`POST/PUT/DELETE /admin/api/communities`\|`/c/{comm}`\|`/c/{comm}/users[/{user}]`) and, with
   `-origin`, federation peers at runtime (`POST/DELETE /admin/api/federation/peers`) — see the table
-  above; none of this has a form in the HTML page yet, so it's curl/API-only for now.
+  above. Communities and users have forms in the page; federation peers are curl/API-only.
 - Relay delegation is still managed only through the public `/v1/c/{comm}/relays` endpoint (bearer
   token for that community, role `admin`) — not through the admin page, matching the relay's
   historical behavior.

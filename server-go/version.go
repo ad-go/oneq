@@ -52,4 +52,5 @@ package main
 // decision.
 // 0.10.0: -admin-approvers, /admin logins confirmed from the operator's oneq clients (approval.go).
 // 0.10.1: -trusted-proxy, so the approval shows and limits the real client address behind a reverse proxy.
-const Version = "0.10.1"
+// 0.11.0: the admin page is built from static/ (Bootstrap) and manages communities.
+const Version = "0.11.0"

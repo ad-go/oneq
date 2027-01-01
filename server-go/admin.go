@@ -3,9 +3,8 @@
 // scheme as the community tokens but its own namespace/payload shape — see admin_test.go for the
 // cross-language check). Scope: login, overview, node delete, community/user CRUD (see
 // handleAdminCommAdd etc. below), and a Users section (add/edit/delete, with owner pickers on node
-// edit/approve as dropdowns instead of free text, see renderUsers) — not community add/edit/delete
-// or federation peer management from the page itself (those stay API-only, no HTML form built —
-// see server-go/README.md). Validation mirrors oneqadmin.py's
+// edit/approve as dropdowns), community add/edit/delete — not federation peer management, which
+// stays API-only (see server-go/README.md). The page itself is in static/. Validation mirrors oneqadmin.py's
 // h_comm_add/h_comm_edit/h_comm_del/h_user_add/h_user_edit/h_user_del and meshdb.py's
 // create_community/update_community/delete_community/add_user/update_user/set_password/
 // set_disabled/delete_user.
@@ -16,12 +15,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -482,7 +483,7 @@ func handleAdminCommAdd(store *Store) http.HandlerFunc {
 			http.Error(w, "bad body", http.StatusBadRequest)
 			return
 		}
-		if !nameRe.MatchString(body.Name) {
+		if !nameRe.MatchString(body.Name) || body.Name == "." || body.Name == ".." {
 			http.Error(w, "name and subnet are required", http.StatusBadRequest)
 			return
 		}
@@ -552,7 +553,9 @@ func handleAdminCommEdit(store *Store) http.HandlerFunc {
 	}
 }
 
-func handleAdminCommDel(store *Store) http.HandlerFunc {
+// protected: communities this relay cannot do without — the -community one is created again at every
+// start, and deleting an approver's community would lock the operator out.
+func handleAdminCommDel(store *Store, protected ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")
 		if req.URL.Query().Get("confirm") != comm {
@@ -561,6 +564,10 @@ func handleAdminCommDel(store *Store) http.HandlerFunc {
 		}
 		if c, err := store.GetCommunity(comm); err != nil || c == nil {
 			http.Error(w, "unknown community", http.StatusNotFound)
+			return
+		}
+		if slices.Contains(protected, comm) {
+			http.Error(w, "this relay is configured with this community: it cannot be deleted", http.StatusConflict)
 			return
 		}
 		if err := store.DeleteCommunity(comm); err != nil {
@@ -739,7 +746,7 @@ func federationStatus(fpm *fedPeerManager) map[string]any {
 }
 
 // handleAdminComm mirrors oneqadmin.py's h_comm: one community's users and nodes, for the admin page.
-func handleAdminComm(store *Store, reg *registry) http.HandlerFunc {
+func handleAdminComm(store *Store, reg *registry, protected ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")
 		c, err := store.GetCommunity(comm)
@@ -785,677 +792,48 @@ func handleAdminComm(store *Store, reg *registry) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"reservations": reservations,
+			"protected": slices.Contains(protected, comm),
 			"name": comm, "subnet": c.Subnet, "mtu": c.MTU, "max_nodes": c.MaxNodes,
 			"users": usersOut, "nodes": nodesOut, "routes": routesJSON(routes),
 		})
 	}
 }
 
-const adminHTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>oneq relay admin (Go prototype)</title>
-<style>
-  body { font: 14px system-ui, sans-serif; margin: 2rem; max-width: 760px; color: #1a1a2e; }
-  h1 { font-size: 1.1rem; }
-  input { padding: .4rem; margin-right: .4rem; }
-  button { padding: .4rem .8rem; cursor: pointer; }
-  table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
-  td, th { border-bottom: 1px solid #ddd; padding: .4rem; text-align: left; font-size: .9rem; }
-  .online { color: #27ae60; } .offline { color: #999; }
-  #err { color: #c0392b; margin-top: .5rem; }
-  #overview, #nodeEdit, #nodeExport, #nodeAdd { display: none; }
-  .view { border: 1px solid #ddd; border-radius: 6px; padding: 1rem; margin-top: 1rem; }
-  .view label { display: block; margin-top: .6rem; font-size: .85rem; color: #555; }
-  .view input[type=text], .view input[type=password] { width: 100%; box-sizing: border-box; margin-top: .2rem; }
-  .route-row { display: flex; gap: .4rem; align-items: center; margin-top: .3rem; }
-  .route-row span { flex: 1; font-size: .85rem; }
-  .err { color: #c0392b; margin-top: .5rem; }
-  .hint { font-size: .8rem; color: #555; background: #f7f7fb; border-radius: 4px; padding: .5rem; margin-top: .4rem; }
-  .hint button { font-size: .75rem; padding: .2rem .5rem; margin: .2rem .3rem 0 0; }
-  tr.pending td { background: #fff8e6; }
-  .pending-fields input { width: 7rem; margin-right: .3rem; }
-</style>
-</head>
-<body>
-<h1>oneq relay admin — Go prototype</h1>
-<div id="login">
-  <div id="approvalBox" style="display:none">
-    <button id="approvalBtn" onclick="loginApproval()">Log in with a oneq client</button>
-    <div id="approvalState" class="hint" style="display:none"></div>
-  </div>
-  <div id="passwordBox" style="display:none">
-    <input id="pw" type="password" placeholder="admin password">
-    <input id="totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="TOTP code (https)">
-    <button onclick="login()">Log in</button>
-  </div>
-  <div id="err"></div>
-</div>
-<div id="overview">
-  <button onclick="refresh()">Refresh</button>
-  <button onclick="logout()">Log out</button>
-  <div id="comms"></div>
-</div>
+// The page is plain files built into the binary (static/): Bootstrap and Bootstrap Icons (MIT, licences next to
+// them) plus our own CSS and script. Nothing is loaded from another host, and the Content-Security-Policy
+// forbids it, as it forbids inline script.
+//
+//go:embed static
+var adminFiles embed.FS
 
-<div id="nodeEdit" class="view">
-  <h2>Edit node</h2>
-  <div id="editId" style="font-size:.8rem;color:#777"></div>
-  <label>name<input id="editName" type="text"></label>
-  <label>owner (account)<select id="editOwner"></select></label>
-  <label>IP<input id="editIP" type="text"></label>
-  <label>MAC<input id="editMAC" type="text"></label>
-  <label><input id="editExit" type="checkbox" style="width:auto;margin-top:0" onchange="toggleExit()"> exit node (default-route gateway)</label>
-  <div id="editExitHint" class="hint" style="display:none"></div>
-  <div style="margin-top:.8rem">
-    <strong>routed networks via this node</strong>
-    <div id="editRoutes"></div>
-    <div class="route-row">
-      <input id="newRouteCIDR" type="text" placeholder="e.g. 192.168.16.0/24" style="flex:2">
-      <input id="newRoutePrio" type="text" placeholder="prio (100)" style="flex:1">
-      <button onclick="addRoute()">add route</button>
-    </div>
-    <div id="editRoutesHint" class="hint" style="display:none"></div>
-  </div>
-  <div style="margin-top:1rem">
-    <button onclick="saveEdit()">Save</button>
-    <button onclick="closeViews()">Close</button>
-  </div>
-  <div id="editErr" class="err"></div>
-
-  <div style="margin-top:1.5rem;border-top:1px solid #ddd;padding-top:.8rem">
-    <strong>Push config now</strong>
-    <p class="hint" style="display:block">Sent live to this node's current process if it's connected right now &mdash; not
-      saved here, and not retried if it isn't connected. Leave a field blank to not touch it.</p>
-    <label>device name override<input id="pushDeviceName" type="text"></label>
-    <label>serial override<input id="pushSerial" type="text"></label>
-    <label><input id="pushExitNode" type="checkbox" style="width:auto;margin-top:0"> apply exit-node NAT now (needs -manage-nat on that host)</label>
-    <label>relay URLs, one per line &mdash; <span style="color:#a33">changing this can strand the node</span>, leave empty to not change
-      <textarea id="pushRelayURLs" rows="2" style="width:100%"></textarea></label>
-    <div style="margin-top:.5rem">
-      <button onclick="pushConfigNow()">push now</button>
-    </div>
-    <div id="pushConfigResult" class="hint" style="display:none"></div>
-  </div>
-</div>
-
-<div id="nodeAdd" class="view">
-  <h2>Add node</h2>
-  <p class="hint" style="display:block">Reserves a name and an address and downloads the settings file for the new
-    device, encrypted with the account's password. Import it in the oneq app and type that password. The device takes
-    the reserved address when it first connects under this name. The account's password is not changed.</p>
-  <label>name<input id="addName" type="text"></label>
-  <label>owner (account)<select id="addOwner"></select></label>
-  <label>IP (empty = first free)<input id="addIP" type="text"></label>
-  <label>the account's password<input id="addPw" type="password" autocomplete="off"></label>
-  <div style="margin-top:1rem">
-    <button onclick="doAdd()">Add and download</button>
-    <button onclick="refresh()">Close</button>
-  </div>
-  <div id="addErr" class="err"></div>
-</div>
-
-<div id="nodeExport" class="view">
-  <h2>Export node for client install</h2>
-  <div id="exportId" style="font-size:.8rem;color:#777"></div>
-  <p style="font-size:.85rem;color:#555">Sets a brand new account password for this node and bundles it with its relay/community
-    settings into a file the client can import. The file itself is encrypted with the second passphrase below —
-    decrypt it first with the decrypt-export tool before importing.</p>
-  <label>new account password (min 8 chars)<input id="exportAccountPw" type="password"></label>
-  <label>export passphrase (min 8 chars, only to open the file)<input id="exportPassphrase" type="password"></label>
-  <div style="margin-top:1rem">
-    <button onclick="doExport()">Download encrypted</button>
-    <button onclick="closeViews()">Close</button>
-  </div>
-  <div id="exportErr" class="err"></div>
-</div>
-
-<script>
-let token = null;
-let commCache = {}; // comm name -> last /admin/api/c/{comm} response, for the edit/export views
-async function login() {
-  document.getElementById('err').textContent = '';
-  const pw = document.getElementById('pw').value;
-  const r = await fetch('/admin/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({password: pw, totp: document.getElementById('totp').value.trim()})});
-  if (!r.ok) { document.getElementById('err').textContent = await r.text(); return; }
-  const d = await r.json();
-  loggedIn(d.token);
-}
-function loggedIn(t) {
-  token = t;
-  document.getElementById('login').style.display = 'none';
-  document.getElementById('overview').style.display = 'block';
-  refresh();
-}
-async function loginApproval() {
-  const err = document.getElementById('err'), state = document.getElementById('approvalState'), btn = document.getElementById('approvalBtn');
-  err.textContent = '';
-  const r = await fetch('/admin/api/approval', {method: 'POST'});
-  if (!r.ok) { err.textContent = await r.text(); return; }
-  const q = await r.json();
-  btn.disabled = true;
-  state.style.display = 'block';
-  state.textContent = 'Waiting: confirm the login in oneq on one of your devices.';
-  const end = Date.now() + q.expires_in * 1000;
-  let result = 'expired';
-  while (Date.now() < end) {
-    await new Promise(done => setTimeout(done, 1500));
-    const s = await fetch('/admin/api/approval/status', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({id: q.id, secret: q.secret})});
-    if (!s.ok) continue;
-    const d = await s.json();
-    if (d.state === 'approved') { loggedIn(d.token); return; }
-    if (d.state !== 'pending') { result = d.state; break; }
-  }
-  btn.disabled = false;
-  state.style.display = 'none';
-  err.textContent = result === 'denied' ? 'The login was refused on a device.' : 'No device answered in time.';
-}
-fetch('/admin/api/methods').then(r => r.json()).then(m => {
-  document.getElementById('approvalBox').style.display = m.approval ? 'block' : 'none';
-  document.getElementById('passwordBox').style.display = m.password ? 'block' : 'none';
-});
-function logout() { token = null; location.reload(); }
-function authHeaders(json) {
-  const h = {Authorization: 'Bearer ' + token};
-  if (json) h['Content-Type'] = 'application/json';
-  return h;
-}
-async function refresh() {
-  closeViews();
-  const r = await fetch('/admin/api/overview', {headers: authHeaders()});
-  if (!r.ok) { logout(); return; }
-  const d = await r.json();
-  const el = document.getElementById('comms');
-  el.innerHTML = '';
-  for (const c0 of d.communities) {
-    const cr = await fetch('/admin/api/c/' + c0.name, {headers: authHeaders()});
-    const c = cr.ok ? await cr.json() : c0;
-    commCache[c.name] = c;
-    const h = document.createElement('h2');
-    h.textContent = c.name + ' (' + c.subnet + ')';
-    el.appendChild(h);
-    const t = document.createElement('table');
-    t.innerHTML = '<tr><th>node</th><th>ip</th><th>mac</th><th>name</th><th>owner</th><th>status</th><th></th></tr>';
-    for (const n of (c.nodes || []).filter(n => !n.pending)) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = '<td>' + n.id.slice(0, 8) + '</td><td>' + n.ip + '</td><td>' + n.mac + '</td><td>' +
-        (n.name || '') + '</td><td>' + (n.owner || '') + (n.exit_node ? ' (exit)' : '') + '</td><td class="' +
-        (n.online ? 'online">online' : 'offline">offline') + '</td><td></td>';
-      const actions = tr.lastElementChild;
-      const edit = document.createElement('button');
-      edit.textContent = 'edit';
-      edit.onclick = () => openEdit(c.name, n.id);
-      actions.appendChild(edit);
-      const dl = document.createElement('button');
-      dl.textContent = 'download';
-      dl.onclick = () => openExport(c.name, n.id);
-      actions.appendChild(dl);
-      const del = document.createElement('button');
-      del.textContent = 'delete';
-      del.onclick = () => delNode(c.name, n.id);
-      actions.appendChild(del);
-      t.appendChild(tr);
-    }
-    for (const res of (c.reservations || [])) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = '<td>&mdash;</td><td>' + res.ip + '</td><td></td><td>' + res.name + '</td><td>' + res.owner +
-        '</td><td class="offline">waiting</td><td></td>';
-      const del = document.createElement('button');
-      del.textContent = 'delete';
-      del.onclick = async () => {
-        await fetch('/admin/api/c/' + c.name + '/reservations/' + encodeURIComponent(res.name), {method: 'DELETE', headers: authHeaders()});
-        refresh();
-      };
-      tr.lastElementChild.appendChild(del);
-      t.appendChild(tr);
-    }
-    el.appendChild(t);
-    const add = document.createElement('button');
-    add.textContent = 'add node';
-    add.onclick = () => openAdd(c.name);
-    el.appendChild(add);
-    renderUsers(c, el);
-    renderPending(c, el);
-  }
-}
-// renderUsers lists the community's accounts (handleAdminComm's "users", already backed by
-// handleAdminUserAdd/Edit/Del — those existed server-side since before this page had any UI for
-// them) with inline edit (role/max-nodes/disabled/password) and an add-user form. Built with
-// createElement/textContent throughout, not innerHTML string interpolation like the nodes table
-// above: usernames are admin-chosen, but kept this way so this section stays safe by construction.
-function renderUsers(c, el) {
-  const h = document.createElement('h3');
-  h.textContent = 'Users (' + c.name + ')';
-  el.appendChild(h);
-  const t = document.createElement('table');
-  const head = document.createElement('tr');
-  for (const label of ['user', 'role', 'max nodes', 'nodes', 'disabled', '']) {
-    const th = document.createElement('th');
-    th.textContent = label;
-    head.appendChild(th);
-  }
-  t.appendChild(head);
-  for (const u of (c.users || [])) t.appendChild(userRow(c, u));
-  el.appendChild(t);
-  el.appendChild(addUserForm(c));
-}
-function userRow(c, u) {
-  const tr = document.createElement('tr');
-  const cells = [u.user, u.role, String(u.max_nodes), String(u.nodes), u.disabled ? 'yes' : ''];
-  for (const v of cells) {
-    const td = document.createElement('td');
-    td.textContent = v;
-    tr.appendChild(td);
-  }
-  const actions = document.createElement('td');
-  tr.appendChild(actions);
-  const edit = document.createElement('button');
-  edit.textContent = 'edit';
-  edit.onclick = () => startUserEdit(c.name, u, tr);
-  actions.appendChild(edit);
-  const del = document.createElement('button');
-  del.textContent = 'delete';
-  del.onclick = () => deleteUser(c.name, u.user, tr);
-  actions.appendChild(del);
-  return tr;
-}
-function startUserEdit(comm, u, tr) {
-  tr.innerHTML = '';
-  const tdUser = document.createElement('td');
-  tdUser.textContent = u.user;
-  const tdRole = document.createElement('td');
-  const roleSel = document.createElement('select');
-  roleSel.appendChild(new Option('user', 'user'));
-  roleSel.appendChild(new Option('admin', 'admin'));
-  roleSel.value = u.role;
-  tdRole.appendChild(roleSel);
-  const tdMax = document.createElement('td');
-  const maxInput = document.createElement('input');
-  maxInput.type = 'text';
-  maxInput.style.width = '4rem';
-  maxInput.value = String(u.max_nodes);
-  tdMax.appendChild(maxInput);
-  const tdNodes = document.createElement('td');
-  tdNodes.textContent = String(u.nodes);
-  const tdDis = document.createElement('td');
-  const disCheck = document.createElement('input');
-  disCheck.type = 'checkbox';
-  disCheck.style.width = 'auto';
-  disCheck.checked = u.disabled;
-  tdDis.appendChild(disCheck);
-  const actions = document.createElement('td');
-  const pwInput = document.createElement('input');
-  pwInput.type = 'password';
-  pwInput.placeholder = 'new password (optional)';
-  pwInput.style.width = '9rem';
-  const save = document.createElement('button');
-  save.textContent = 'save';
-  const cancel = document.createElement('button');
-  cancel.textContent = 'cancel';
-  cancel.onclick = () => refresh();
-  const err = document.createElement('div');
-  err.className = 'err';
-  save.onclick = () => saveUserEdit(comm, u.user, roleSel.value, maxInput.value, disCheck.checked, pwInput.value, err);
-  actions.append(pwInput, save, cancel, err);
-  tr.append(tdUser, tdRole, tdMax, tdNodes, tdDis, actions);
-}
-async function saveUserEdit(comm, user, role, maxNodesStr, disabled, password, errEl) {
-  errEl.textContent = '';
-  const body = {role, disabled};
-  const maxNodes = parseInt(maxNodesStr, 10);
-  if (!isNaN(maxNodes)) body.max_nodes = maxNodes;
-  if (password) body.password = password;
-  const r = await fetch('/admin/api/c/' + comm + '/users/' + encodeURIComponent(user),
-    {method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body)});
-  if (!r.ok) { errEl.textContent = await r.text(); return; }
-  await refresh();
-}
-async function deleteUser(comm, user, tr) {
-  const r = await fetch('/admin/api/c/' + comm + '/users/' + encodeURIComponent(user), {method: 'DELETE', headers: authHeaders()});
-  if (!r.ok) {
-    const err = document.createElement('div');
-    err.className = 'err';
-    err.textContent = await r.text();
-    tr.appendChild(document.createElement('td')).appendChild(err);
-    return;
-  }
-  await refresh();
-}
-function addUserForm(c) {
-  const div = document.createElement('div');
-  div.style.marginTop = '.6rem';
-  const user = document.createElement('input');
-  user.type = 'text';
-  user.placeholder = 'username';
-  const pw = document.createElement('input');
-  pw.type = 'password';
-  pw.placeholder = 'password (min 8 chars)';
-  const role = document.createElement('select');
-  role.appendChild(new Option('user', 'user'));
-  role.appendChild(new Option('admin', 'admin'));
-  const max = document.createElement('input');
-  max.type = 'text';
-  max.placeholder = 'max nodes (5)';
-  max.style.width = '6rem';
-  const add = document.createElement('button');
-  add.textContent = 'add user';
-  const err = document.createElement('div');
-  err.className = 'err';
-  add.onclick = async () => {
-    err.textContent = '';
-    const body = {user: user.value.trim(), password: pw.value, role: role.value};
-    const maxVal = parseInt(max.value, 10);
-    if (!isNaN(maxVal)) body.max_nodes = maxVal;
-    const r = await fetch('/admin/api/c/' + c.name + '/users',
-      {method: 'POST', headers: authHeaders(true), body: JSON.stringify(body)});
-    if (!r.ok) { err.textContent = await r.text(); return; }
-    user.value = ''; pw.value = ''; max.value = '';
-    await refresh();
-  };
-  div.append(user, pw, role, max, add, err);
-  return div;
-}
-// renderPending shows nodes.go's handleAnnounce rows: never logged in, proved only by key
-// possession, waiting for an operator to pick an account for them (handleAdminApprovePending) or
-// reject them (plain node delete — a pending row isn't special to that endpoint).
-function renderPending(c, el) {
-  const pending = (c.nodes || []).filter(n => n.pending);
-  if (pending.length === 0) return;
-  const h = document.createElement('h3');
-  h.textContent = 'Pending enrollment (' + c.name + ')';
-  el.appendChild(h);
-  const t = document.createElement('table');
-  t.innerHTML = '<tr><th>node</th><th>device name</th><th>serial</th><th>exit?</th><th>routable nets</th><th>owner / name to assign</th><th></th></tr>';
-  for (const n of pending) {
-    // Built with createElement/textContent, not innerHTML: device_name/serial/routable_nets are
-    // self-reported by the node itself before any login (nodes.go's handleAnnounce, proved only by
-    // key possession) — an attacker who can reach the relay controls these strings, so they must
-    // never be concatenated into HTML.
-    const tr = document.createElement('tr');
-    tr.className = 'pending';
-    const tdId = document.createElement('td');
-    tdId.textContent = n.id.slice(0, 8);
-    const tdDev = document.createElement('td');
-    tdDev.textContent = n.device_name || '';
-    const tdSerial = document.createElement('td');
-    tdSerial.textContent = n.serial || '';
-    const tdExit = document.createElement('td');
-    tdExit.textContent = n.exit_capable ? 'yes' : 'no';
-    const tdNets = document.createElement('td');
-    tdNets.textContent = (n.routable_nets || []).join(', ');
-    const fields = document.createElement('td');
-    fields.className = 'pending-fields';
-    const actions = document.createElement('td');
-    tr.append(tdId, tdDev, tdSerial, tdExit, tdNets, fields, actions);
-    const owner = document.createElement('select');
-    owner.appendChild(new Option('pick owner…', ''));
-    for (const u of (c.users || [])) owner.appendChild(new Option(u.user, u.user));
-    fields.appendChild(owner);
-    const name = document.createElement('input');
-    name.type = 'text';
-    name.placeholder = 'node name';
-    // the self-reported device name often has spaces/punctuation a node name may not (nameRe);
-    // suggest a sanitized version but let the operator fix it before it blocks approval
-    name.value = (n.device_name || '').replace(/[^A-Za-z0-9_.@-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
-    fields.appendChild(name);
-    const errSpan = document.createElement('div');
-    errSpan.className = 'err';
-    fields.appendChild(errSpan);
-    const approve = document.createElement('button');
-    approve.textContent = 'approve';
-    approve.onclick = () => approvePending(c.name, n.id, owner.value, name.value, errSpan);
-    actions.appendChild(approve);
-    const reject = document.createElement('button');
-    reject.textContent = 'reject';
-    reject.onclick = () => delNode(c.name, n.id);
-    actions.appendChild(reject);
-    t.appendChild(tr);
-  }
-  el.appendChild(t);
-}
-async function approvePending(comm, id, owner, name, errEl) {
-  errEl.textContent = '';
-  if (!owner) { errEl.textContent = 'pick an account to own this node'; return; }
-  const r = await fetch('/admin/api/c/' + comm + '/nodes/' + id + '/approve',
-    {method: 'POST', headers: authHeaders(true), body: JSON.stringify({owner, name})});
-  if (!r.ok) { errEl.textContent = await r.text(); return; }
-  await refresh();
-}
-let addingTo = null;
-function openAdd(comm) {
-  addingTo = comm;
-  closeViews();
-  document.getElementById('overview').style.display = 'none';
-  document.getElementById('nodeAdd').style.display = 'block';
-  for (const id of ['addName', 'addIP', 'addPw']) document.getElementById(id).value = '';
-  document.getElementById('addErr').textContent = '';
-  const sel = document.getElementById('addOwner');
-  sel.innerHTML = '';
-  for (const u of (commCache[comm].users || [])) sel.appendChild(new Option(u.user, u.user));
-}
-async function doAdd() {
-  const errEl = document.getElementById('addErr');
-  errEl.textContent = '';
-  const name = document.getElementById('addName').value.trim();
-  const r = await fetch('/admin/api/c/' + addingTo + '/nodes', {method: 'POST', headers: authHeaders(true), body: JSON.stringify({
-    name: name,
-    owner: document.getElementById('addOwner').value,
-    ip: document.getElementById('addIP').value.trim(),
-    account_password: document.getElementById('addPw').value,
-  })});
-  if (!r.ok) { errEl.textContent = await r.text(); return; }
-  const url = URL.createObjectURL(await r.blob());
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'oneq-settings-' + name + '.enc.json';
-  a.click();
-  URL.revokeObjectURL(url);
-  await refresh();
-}
-function closeViews() {
-  document.getElementById('nodeAdd').style.display = 'none';
-  document.getElementById('nodeEdit').style.display = 'none';
-  document.getElementById('nodeExport').style.display = 'none';
-  document.getElementById('overview').style.display = 'block';
-}
-async function delNode(comm, id) {
-  await fetch('/admin/api/c/' + comm + '/nodes/' + id, {method: 'DELETE', headers: authHeaders()});
-  refresh();
-}
-
-let editing = null; // {comm, id}
-function findNode(comm, id) {
-  const c = commCache[comm];
-  return c && (c.nodes || []).find(n => n.id === id);
-}
-function openEdit(comm, id) {
-  const n = findNode(comm, id);
-  if (!n) return;
-  editing = {comm, id};
-  document.getElementById('overview').style.display = 'none';
-  document.getElementById('nodeExport').style.display = 'none';
-  document.getElementById('nodeEdit').style.display = 'block';
-  document.getElementById('editErr').textContent = '';
-  document.getElementById('editId').textContent = id;
-  document.getElementById('editName').value = n.name || '';
-  const ownerSel = document.getElementById('editOwner');
-  ownerSel.innerHTML = '';
-  for (const u of (commCache[comm].users || [])) ownerSel.appendChild(new Option(u.user, u.user));
-  ownerSel.value = n.owner || '';
-  document.getElementById('editIP').value = n.ip || '';
-  document.getElementById('editMAC').value = n.mac || '';
-  document.getElementById('editExit').checked = !!n.exit_node;
-  renderExitHint(n);
-  renderRoutes(comm, id);
-  renderRoutesHint(comm, n);
-  document.getElementById('pushDeviceName').value = '';
-  document.getElementById('pushSerial').value = '';
-  document.getElementById('pushExitNode').checked = false;
-  document.getElementById('pushRelayURLs').value = '';
-  const pr = document.getElementById('pushConfigResult');
-  pr.textContent = '';
-  pr.style.display = 'none';
-}
-// renderExitHint/renderRoutesHint surface nodes.go's handleAnnounce self-report (device_name,
-// exit_capable, routable_nets — never logged in, proved only by key possession) next to the
-// operator's own exit-node/routes controls: informational and suggestion only, not an enforced
-// policy — the operator still has the final say, same as everywhere else on this page.
-function renderExitHint(n) {
-  const el = document.getElementById('editExitHint');
-  if (!n.device_name && !n.serial && n.exit_capable === undefined) { el.style.display = 'none'; return; }
-  let text = 'self-reported: ' + (n.exit_capable ? 'this device says it CAN be an exit node' : 'this device has not reported exit capability');
-  if (n.device_name) text += ' — device name "' + n.device_name + '"';
-  if (n.serial) text += ', serial ' + n.serial;
-  el.textContent = text;
-  el.style.display = 'block';
-}
-function renderRoutesHint(comm, n) {
-  const el = document.getElementById('editRoutesHint');
-  const already = new Set((commCache[comm].routes || []).filter(rt => rt.via === n.id).map(rt => rt.cidr));
-  const suggestions = (n.routable_nets || []).filter(cidr => !already.has(cidr));
-  if (suggestions.length === 0) { el.style.display = 'none'; return; }
-  el.innerHTML = '';
-  const label = document.createElement('div');
-  label.textContent = 'this device self-reports it could also route:';
-  el.appendChild(label);
-  for (const cidr of suggestions) {
-    const b = document.createElement('button');
-    b.textContent = 'add ' + cidr;
-    b.onclick = () => { document.getElementById('newRouteCIDR').value = cidr; addRoute(); };
-    el.appendChild(b);
-  }
-  el.style.display = 'block';
-}
-function renderRoutes(comm, id) {
-  const c = commCache[comm];
-  const list = document.getElementById('editRoutes');
-  list.innerHTML = '';
-  for (const rt of (c.routes || []).filter(rt => rt.via === id)) {
-    const row = document.createElement('div');
-    row.className = 'route-row';
-    const span = document.createElement('span');
-    span.textContent = rt.cidr + ' (prio ' + rt.prio + ')';
-    row.appendChild(span);
-    const rm = document.createElement('button');
-    rm.textContent = 'remove';
-    rm.onclick = () => delRoute(comm, id, rt.cidr);
-    row.appendChild(rm);
-    list.appendChild(row);
-  }
-}
-async function saveEdit() {
-  const errEl = document.getElementById('editErr');
-  errEl.textContent = '';
-  const body = {
-    name: document.getElementById('editName').value,
-    owner: document.getElementById('editOwner').value,
-    ip: document.getElementById('editIP').value,
-    mac: document.getElementById('editMAC').value,
-  };
-  const r = await fetch('/admin/api/c/' + editing.comm + '/nodes/' + editing.id,
-    {method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body)});
-  if (!r.ok) { errEl.textContent = await r.text(); return; }
-  await refresh();
-}
-async function pushConfigNow() {
-  const resEl = document.getElementById('pushConfigResult');
-  resEl.style.display = 'block';
-  resEl.textContent = 'sending...';
-  const body = {};
-  const dn = document.getElementById('pushDeviceName').value.trim();
-  const sn = document.getElementById('pushSerial').value.trim();
-  if (dn !== '') body.device_name = dn;
-  if (sn !== '') body.serial = sn;
-  if (document.getElementById('pushExitNode').checked) body.exit_node = true;
-  const urlsRaw = document.getElementById('pushRelayURLs').value.trim();
-  if (urlsRaw !== '') body.relay_urls = urlsRaw.split('\n').map(s => s.trim()).filter(s => s !== '');
-  if (Object.keys(body).length === 0) { resEl.textContent = 'nothing to push — fill in at least one field'; return; }
-  const r = await fetch('/admin/api/c/' + editing.comm + '/nodes/' + editing.id + '/push-config',
-    {method: 'POST', headers: authHeaders(true), body: JSON.stringify(body)});
-  if (!r.ok) { resEl.textContent = 'error: ' + await r.text(); return; }
-  const d = await r.json();
-  resEl.textContent = d.sent ? 'sent — delivered to the node\'s live connection' : 'not sent: this node has no live control connection right now';
-}
-async function toggleExit() {
-  const enabled = document.getElementById('editExit').checked;
-  const url = '/admin/api/c/' + editing.comm + '/exit-node/' + editing.id;
-  const r = await fetch(url, {method: enabled ? 'PUT' : 'DELETE', headers: authHeaders()});
-  if (!r.ok) { document.getElementById('editErr').textContent = await r.text(); document.getElementById('editExit').checked = !enabled; return; }
-  const c = commCache[editing.comm];
-  const n = findNode(editing.comm, editing.id);
-  if (n) n.exit_node = enabled;
-}
-async function addRoute() {
-  const errEl = document.getElementById('editErr');
-  errEl.textContent = '';
-  const cidr = document.getElementById('newRouteCIDR').value.trim();
-  const prioStr = document.getElementById('newRoutePrio').value.trim();
-  if (!cidr.includes('/')) { errEl.textContent = 'use a.b.c.d/prefix, e.g. 192.168.16.0/24'; return; }
-  const key = cidr.replace('/', '_');
-  const body = {via: editing.id};
-  if (prioStr !== '') body.prio = parseInt(prioStr, 10);
-  const r = await fetch('/admin/api/c/' + editing.comm + '/routes/' + key,
-    {method: 'PUT', headers: authHeaders(true), body: JSON.stringify(body)});
-  if (!r.ok) { errEl.textContent = await r.text(); return; }
-  document.getElementById('newRouteCIDR').value = '';
-  document.getElementById('newRoutePrio').value = '';
-  await reloadComm(editing.comm);
-  renderRoutes(editing.comm, editing.id);
-  const n = findNode(editing.comm, editing.id);
-  if (n) renderRoutesHint(editing.comm, n);
-}
-async function delRoute(comm, id, cidr) {
-  const key = cidr.replace('/', '_');
-  await fetch('/admin/api/c/' + comm + '/routes/' + key + '?via=' + id, {method: 'DELETE', headers: authHeaders()});
-  await reloadComm(comm);
-  renderRoutes(comm, id);
-  const n = findNode(comm, id);
-  if (n) renderRoutesHint(comm, n);
-}
-async function reloadComm(comm) {
-  const r = await fetch('/admin/api/c/' + comm, {headers: authHeaders()});
-  if (r.ok) commCache[comm] = await r.json();
-}
-
-function openExport(comm, id) {
-  editing = {comm, id};
-  document.getElementById('overview').style.display = 'none';
-  document.getElementById('nodeEdit').style.display = 'none';
-  document.getElementById('nodeExport').style.display = 'block';
-  document.getElementById('exportErr').textContent = '';
-  document.getElementById('exportAccountPw').value = '';
-  document.getElementById('exportPassphrase').value = '';
-  document.getElementById('exportId').textContent = id;
-}
-async function doExport() {
-  const errEl = document.getElementById('exportErr');
-  errEl.textContent = '';
-  const body = {
-    account_password: document.getElementById('exportAccountPw').value,
-    export_passphrase: document.getElementById('exportPassphrase').value,
-  };
-  const r = await fetch('/admin/api/c/' + editing.comm + '/nodes/' + editing.id + '/export',
-    {method: 'POST', headers: authHeaders(true), body: JSON.stringify(body)});
-  if (!r.ok) { errEl.textContent = await r.text(); return; }
-  const blob = await r.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'oneq-settings-' + editing.id.slice(0, 8) + '.enc.json';
-  a.click();
-  URL.revokeObjectURL(url);
-}
-</script>
-</body>
-</html>
-`
+const adminCSP = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; " +
+	"connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 func handleAdminPage() http.HandlerFunc {
-	return func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write([]byte(adminHTML))
+	page, err := adminFiles.ReadFile("static/index.html")
+	if err != nil {
+		panic(err)
 	}
+	return func(w http.ResponseWriter, req *http.Request) {
+		h := w.Header()
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Content-Security-Policy", adminCSP)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-store")
+		w.Write(page)
+	}
+}
+
+func handleAdminStatic() http.Handler {
+	files := http.FileServerFS(adminFiles)
+	return http.StripPrefix("/admin/", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/") { // no directory listings
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, req)
+	}))
 }
