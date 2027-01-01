@@ -382,6 +382,16 @@ impl Control {
         v["reachable"].as_bool()
     }
 
+    /// Admin logins waiting for this node's confirmation, each with a challenge (see approvals.rs).
+    pub(crate) async fn list_approvals(&mut self, id: &[u8; 16]) -> Result<Value> {
+        self.call("GET", &format!("/v1/c/{}/nodes/{}/approvals", self.community, hex::encode(id)), None).await
+    }
+
+    pub(crate) async fn decide_approval(&mut self, id: &[u8; 16], request: &str, body: &Value) -> Result<()> {
+        let path = format!("/v1/c/{}/nodes/{}/approvals/{request}", self.community, hex::encode(id));
+        self.call("POST", &path, Some(body.to_string())).await.map(|_| ())
+    }
+
     pub async fn members(&mut self) -> Result<Vec<Member>> {
         let v = self.call("GET", &format!("/v1/c/{}/nodes", self.community), None).await?;
         Ok(parse_members(&v))

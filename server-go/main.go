@@ -161,6 +161,7 @@ func main() {
 	adminPasswordFile := flag.String("admin-password-file", "", "file containing the admin page password, one line (oneqrelay.py's load_admin_password format: mode 600, at least 12 chars); takes precedence over -admin-password")
 	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional). Never pass a real secret this way; use -admin-totp-file instead.")
 	adminTotpFile := flag.String("admin-totp-file", "", "oneqtotp.py's TotpStore JSON file ({\"secret\":...}); only the secret field is used here (recovery codes and persisted replay protection aren't ported, see totp.go). Takes precedence over -admin-totp-secret.")
+	adminApprovers := flag.String("admin-approvers", "", "community/user accounts, comma separated, whose connected oneq clients may confirm a login to /admin (no password, no code). Anyone holding one of these account passwords can enroll a device that approves.")
 	requirePoP := flag.Bool("require-pop", false, "every node registration must prove possession of its private key (pop.go)")
 	tlsCert := flag.String("tls-cert", "", "PEM certificate file: serves HTTPS (post-quantum-only, see tls.go) instead of plain HTTP when this and -tls-key are both given")
 	tlsKey := flag.String("tls-key", "", "PEM private key file matching -tls-cert")
@@ -186,11 +187,11 @@ func main() {
 		return
 	}
 	runAsServiceOrForeground(func() { runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community,
-		seedUser, stunPort, adminPassword, adminPasswordFile, adminTotp, adminTotpFile, requirePoP, tlsCert, tlsKey) })
+		seedUser, stunPort, adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, requirePoP, tlsCert, tlsKey) })
 }
 
 func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community, seedUser *string, stunPort *int,
-	adminPassword, adminPasswordFile, adminTotp, adminTotpFile *string, requirePoP *bool, tlsCert, tlsKey *string) {
+	adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers *string, requirePoP *bool, tlsCert, tlsKey *string) {
 	fedPeers := flag.Args() // positional args: base URLs of peer relays to dial out to, e.g. http://127.0.0.1:8089
 	log.Printf("oneqrelay-go %s starting", Version)
 
@@ -316,11 +317,24 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 			log.Fatalf("-admin-totp-file: %v", err)
 		}
 	}
-	if adminPasswordResolved != "" {
+	approv := newApprovals(*adminApprovers, popSecret)
+	if adminPasswordResolved != "" || approv != nil {
 		acfg := &adminConfig{password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret}
 		mux.HandleFunc("GET /admin/", handleAdminPage())
 		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
-		mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
+		mux.HandleFunc("GET /admin/api/methods", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]bool{"password": adminPasswordResolved != "", "approval": approv != nil})
+		})
+		if adminPasswordResolved != "" {
+			mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
+		}
+		if approv != nil {
+			mux.HandleFunc("POST /admin/api/approval", rateLimited(rl, approv.handleRequest(guard)))
+			mux.HandleFunc("POST /admin/api/approval/status", approv.handleStatus(secret))
+			mux.HandleFunc("GET /v1/c/{comm}/nodes/{nid}/approvals", requireAuth(auth, approv.handleList(store)))
+			mux.HandleFunc("POST /v1/c/{comm}/nodes/{nid}/approvals/{id}", requireAuth(auth, approv.handleDecide(store, guard)))
+			log.Printf("admin logins can be approved by %d account(s)", len(approv.approvers))
+		}
 		mux.HandleFunc("GET /admin/api/overview", requireAdmin(acfg, handleAdminOverview(store, reg)))
 		mux.HandleFunc("GET /admin/api/c/{comm}", requireAdmin(acfg, handleAdminComm(store, reg)))
 		mux.HandleFunc("POST /admin/api/communities", requireAdmin(acfg, handleAdminCommAdd(store)))

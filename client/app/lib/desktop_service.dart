@@ -107,6 +107,14 @@ class DesktopService {
     }
   }
 
+  /// Leaves the user's answer to an admin login where only an administrator (Windows) or the console user (macOS)
+  /// can write; the service picks it up within a second. The folder is made by the service.
+  static Future<void> adminDecide(String key, bool approve) async {
+    final base = '$dir${Platform.pathSeparator}approvals${Platform.pathSeparator}${Random.secure().nextInt(1 << 32)}';
+    await File('$base.tmp').writeAsString(jsonEncode({'key': key, 'approve': approve}), flush: true);
+    await File('$base.tmp').rename('$base.json');
+  }
+
   /// Saves a new relay order in the installed service and restarts it.
   static Future<void> setRelays(List<String> relays) => elevated([
         (['service', 'relays', ...relays], false)

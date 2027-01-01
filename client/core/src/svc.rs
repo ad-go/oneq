@@ -156,10 +156,20 @@ pub fn hostname() -> String {
 pub async fn supervise(cfg: ServiceConfig, status: Arc<Status>, stop: Arc<Notify>) {
     // a small status file for the local UI and the macOS menu-bar helper (the service has no other IPC)
     let st = status.clone();
+    let inbox = match prepare_inbox() {
+        Ok(d) => Some(d),
+        Err(e) => {
+            tracing::warn!("admin login confirmations from the app are off: {e:#}");
+            None
+        }
+    };
     let writer = tokio::spawn(async move {
         loop {
+            if let Some(d) = &inbox {
+                read_inbox(d, &st);
+            }
             write_status(&st);
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
     let upd = cfg.update_check.then(|| tokio::spawn(crate::update::background(|| true)));
@@ -170,6 +180,63 @@ pub async fn supervise(cfg: ServiceConfig, status: Arc<Status>, stop: Arc<Notify
     writer.abort();
     status.set_state("stopped", "");
     write_status(&status);
+}
+
+/// Where the app leaves the user's answers to admin logins: `{"key": ..., "approve": bool}`, one file each. Writing
+/// there means approving, so the directory is made anew at every start and closed to ordinary users (Windows: SYSTEM
+/// and Administrators; macOS: root and the user at the console). The service directory itself lets them create files.
+fn prepare_inbox() -> Result<PathBuf> {
+    let dir = service_dir().join("approvals");
+    if dir.symlink_metadata().is_ok() {
+        std::fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display()))?;
+    }
+    std::fs::create_dir(&dir).with_context(|| format!("create {}", dir.display()))?;
+    #[cfg(windows)]
+    {
+        let st = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
+            .output()?;
+        if !st.status.success() {
+            bail!("icacls failed on {}", dir.display());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let console = std::fs::metadata("/dev/console")?.uid();
+            std::os::unix::fs::chown(&dir, Some(console), None)?;
+        }
+    }
+    // anything slipped in before the permissions were set is not an answer
+    for f in std::fs::read_dir(&dir)?.flatten() {
+        let _ = std::fs::remove_file(f.path());
+    }
+    Ok(dir)
+}
+
+fn read_inbox(dir: &Path, status: &Status) {
+    let Ok(files) = std::fs::read_dir(dir) else { return };
+    for f in files.flatten().take(16) {
+        let path = f.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let parsed = std::fs::read(&path)
+            .ok()
+            .filter(|b| b.len() < 1024)
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        let _ = std::fs::remove_file(&path);
+        if let Some(v) = parsed {
+            if let (Some(key), Some(approve)) = (v["key"].as_str(), v["approve"].as_bool()) {
+                status.decide(key, approve);
+            }
+        }
+    }
 }
 
 /// `status.json` in the service directory: `{"updated": unix seconds, "snapshot": {...}}`, no secrets.
@@ -434,5 +501,26 @@ mod tests {
         let sc = ServiceConfig::load(&d.join("b.json")).unwrap();
         assert!(sc.to_config().is_err()); // the service retries instead of crashing
         assert!(ServiceConfig::load(&d.join("missing.json")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use super::*;
+    use crate::status::ApprovalInfo;
+
+    #[test]
+    fn only_a_listed_login_is_answered_and_the_files_are_removed() {
+        let dir = std::env::temp_dir().join(format!("oneq-inbox-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = Status::new();
+        status.set_approvals("https://x", vec![ApprovalInfo { key: "https://x|ab".into(), relay: "https://x".into(), ..Default::default() }]);
+        std::fs::write(dir.join("1.json"), r#"{"key":"https://x|ab","approve":true}"#).unwrap();
+        std::fs::write(dir.join("2.json"), r#"{"key":"https://x|unknown","approve":true}"#).unwrap();
+        std::fs::write(dir.join("3.json"), "not json").unwrap();
+        read_inbox(&dir, &status);
+        assert_eq!(status.take_decisions("https://x"), vec![("ab".to_string(), true)]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

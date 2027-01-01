@@ -50,4 +50,5 @@ package main
 // operator has to opt a host in deliberately so it doesn't appear as a second ruleset next to the
 // existing manual oneq-gateway script already running on m and dev without that being a real
 // decision.
-const Version = "0.9.0"
+// 0.10.0: -admin-approvers, /admin logins confirmed from the operator's oneq clients (approval.go).
+const Version = "0.10.0"

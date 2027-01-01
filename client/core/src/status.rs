@@ -31,8 +31,22 @@ pub struct RouteInfo {
     pub backups: Vec<String>,
 }
 
+/// A login to a relay's /admin page that waits for this device's confirmation.
+#[derive(Clone, Default, Serialize, Debug, PartialEq)]
+pub struct ApprovalInfo {
+    /// "relay|request": what a decision names
+    pub key: String,
+    pub relay: String,
+    /// where the login comes from, as the relay saw it
+    pub ip: String,
+    pub agent: String,
+    /// seconds since it was asked
+    pub age: u64,
+}
+
 #[derive(Clone, Default, Serialize, Debug)]
 pub struct Snapshot {
+    pub approvals: Vec<ApprovalInfo>,
     /// NAT measured with the relay's STUN service: open, cone, port-restricted, symmetric, blocked, unknown
     pub nat_type: String,
     pub nat_public: String,
@@ -67,6 +81,8 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct Status {
     inner: Mutex<Snapshot>,
+    /// answers of the user to pending admin logins, not yet sent: (key, approve)
+    decisions: Mutex<Vec<(String, bool)>>,
 }
 
 const LOG_LINES: usize = 200;
@@ -82,6 +98,48 @@ impl Status {
         let mut s = self.inner.lock().unwrap().clone();
         s.update = crate::update::last();
         s
+    }
+
+    /// The user's answer to the pending admin login `key`; ignored when no such request is listed.
+    pub fn decide(&self, key: &str, approve: bool) -> bool {
+        if !self.inner.lock().unwrap().approvals.iter().any(|a| a.key == key) {
+            return false;
+        }
+        let mut d = self.decisions.lock().unwrap();
+        if !d.iter().any(|(k, _)| k == key) {
+            d.push((key.to_string(), approve));
+        }
+        true
+    }
+
+    pub(crate) fn has_decision(&self, relay: &str) -> bool {
+        self.decisions.lock().unwrap().iter().any(|(k, _)| k.split_once('|').is_some_and(|(r, _)| r == relay))
+    }
+
+    /// The answers for one relay, as (request id, approve).
+    pub(crate) fn take_decisions(&self, relay: &str) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        self.decisions.lock().unwrap().retain(|(k, approve)| match k.split_once('|') {
+            Some((r, id)) if r == relay => {
+                out.push((id.to_string(), *approve));
+                false
+            }
+            _ => true,
+        });
+        out
+    }
+
+    /// Replaces the requests of one relay; returns how many were not listed before.
+    pub(crate) fn set_approvals(&self, relay: &str, list: Vec<ApprovalInfo>) -> usize {
+        let mut s = self.inner.lock().unwrap();
+        let new = list.iter().filter(|a| !s.approvals.iter().any(|b| b.key == a.key)).count();
+        s.approvals.retain(|a| a.relay != relay);
+        s.approvals.extend(list);
+        new
+    }
+
+    pub(crate) fn remove_approval(&self, relay: &str, request: &str) {
+        self.update(|s| s.approvals.retain(|a| a.key != format!("{relay}|{request}")));
     }
 
     pub fn update(&self, f: impl FnOnce(&mut Snapshot)) {

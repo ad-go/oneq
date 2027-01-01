@@ -822,9 +822,15 @@ const adminHTML = `<!doctype html>
 <body>
 <h1>oneq relay admin — Go prototype</h1>
 <div id="login">
-  <input id="pw" type="password" placeholder="admin password">
-  <input id="totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="TOTP code (https)">
-  <button onclick="login()">Log in</button>
+  <div id="approvalBox" style="display:none">
+    <button id="approvalBtn" onclick="loginApproval()">Log in with a oneq client</button>
+    <div id="approvalState" class="hint" style="display:none"></div>
+  </div>
+  <div id="passwordBox" style="display:none">
+    <input id="pw" type="password" placeholder="admin password">
+    <input id="totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="TOTP code (https)">
+    <button onclick="login()">Log in</button>
+  </div>
   <div id="err"></div>
 </div>
 <div id="overview">
@@ -915,11 +921,42 @@ async function login() {
     body: JSON.stringify({password: pw, totp: document.getElementById('totp').value.trim()})});
   if (!r.ok) { document.getElementById('err').textContent = await r.text(); return; }
   const d = await r.json();
-  token = d.token;
+  loggedIn(d.token);
+}
+function loggedIn(t) {
+  token = t;
   document.getElementById('login').style.display = 'none';
   document.getElementById('overview').style.display = 'block';
   refresh();
 }
+async function loginApproval() {
+  const err = document.getElementById('err'), state = document.getElementById('approvalState'), btn = document.getElementById('approvalBtn');
+  err.textContent = '';
+  const r = await fetch('/admin/api/approval', {method: 'POST'});
+  if (!r.ok) { err.textContent = await r.text(); return; }
+  const q = await r.json();
+  btn.disabled = true;
+  state.style.display = 'block';
+  state.textContent = 'Waiting: confirm the login in oneq on one of your devices.';
+  const end = Date.now() + q.expires_in * 1000;
+  let result = 'expired';
+  while (Date.now() < end) {
+    await new Promise(done => setTimeout(done, 1500));
+    const s = await fetch('/admin/api/approval/status', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id: q.id, secret: q.secret})});
+    if (!s.ok) continue;
+    const d = await s.json();
+    if (d.state === 'approved') { loggedIn(d.token); return; }
+    if (d.state !== 'pending') { result = d.state; break; }
+  }
+  btn.disabled = false;
+  state.style.display = 'none';
+  err.textContent = result === 'denied' ? 'The login was refused on a device.' : 'No device answered in time.';
+}
+fetch('/admin/api/methods').then(r => r.json()).then(m => {
+  document.getElementById('approvalBox').style.display = m.approval ? 'block' : 'none';
+  document.getElementById('passwordBox').style.display = m.password ? 'block' : 'none';
+});
 function logout() { token = null; location.reload(); }
 function authHeaders(json) {
   const h = {Authorization: 'Bearer ' + token};

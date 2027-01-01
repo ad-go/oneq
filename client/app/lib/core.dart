@@ -74,7 +74,20 @@ class RouteInfo {
         backups = [for (final b in (j['backups'] ?? const [])) b.toString()];
 }
 
+/// A login to a relay's /admin page that waits for this device's confirmation.
+class Approval {
+  final String key, relay, ip, agent;
+  final int age;
+  Approval(Map<String, dynamic> j)
+      : key = j['key'] ?? '',
+        relay = j['relay'] ?? '',
+        ip = j['ip'] ?? '',
+        agent = j['agent'] ?? '',
+        age = j['age'] ?? 0;
+}
+
 class Snapshot {
+  final List<Approval> approvals;
   final String state, message, ip, community, relayUrl, natType, natPublic, natVia;
   final bool? natInbound;
   final int prefix, mtu, txBytes, rxBytes;
@@ -84,7 +97,8 @@ class Snapshot {
   final List<String> log;
   final UpdateInfo? update;
   Snapshot(Map<String, dynamic> j)
-      : state = j['state'] ?? 'idle',
+      : approvals = [for (final a in (j['approvals'] ?? const [])) Approval(a)],
+        state = j['state'] ?? 'idle',
         message = j['message'] ?? '',
         ip = j['ip'] ?? '',
         community = j['community'] ?? '',
@@ -151,6 +165,18 @@ class OneqCore {
         final lib = _open();
         final p = lib.lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>('oneq_status_json')();
         return Snapshot(jsonDecode(_takeString(lib, p)) as Map<String, dynamic>);
+      });
+
+  /// The user's answer to a pending admin login (Android: the node runs in this process).
+  static Future<void> adminDecide(String key, bool approve) => Isolate.run(() {
+        final lib = _open();
+        final f = lib.lookupFunction<Int32 Function(Pointer<Utf8>, Int32), int Function(Pointer<Utf8>, int)>('oneq_admin_decide');
+        final k = key.toNativeUtf8();
+        try {
+          if (f(k, approve ? 1 : 0) != 0) throw OneqError('The login request is no longer waiting.');
+        } finally {
+          malloc.free(k);
+        }
       });
 
   /// Update check; [force] bypasses the core's cache (manual action). Never throws: errors come back in the result.

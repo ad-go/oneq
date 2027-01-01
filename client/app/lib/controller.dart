@@ -405,6 +405,28 @@ class OneqController extends ChangeNotifier {
     unawaited(save());
   }
 
+  // ------------------------------------------------------------------ admin logins waiting for a confirmation
+  /// answered here, hidden until the node drops them from its list
+  final Set<String> _answered = {};
+
+  List<Approval> get approvals => active ? (snap?.approvals.where((a) => !_answered.contains(a.key)).toList() ?? const []) : const [];
+
+  Future<void> decideAdminLogin(String key, bool approve) async {
+    _answered.add(key);
+    notifyListeners();
+    try {
+      if (Platform.isAndroid) {
+        await OneqCore.adminDecide(key, approve);
+      } else {
+        await DesktopService.adminDecide(key, approve);
+      }
+    } catch (e) {
+      _answered.remove(key);
+      error = 'Admin login: $e';
+      notifyListeners();
+    }
+  }
+
   // ------------------------------------------------------------------ updates (never blocks connect/disconnect)
   UpdateInfo? updateInfo;
   bool updateDismissed = false; // this session only

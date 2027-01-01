@@ -10,6 +10,7 @@ import 'controller.dart';
 import 'core.dart';
 import 'egress.dart';
 import 'settings_page.dart';
+import 'approval_card.dart';
 import 'update_banner.dart';
 
 final controller = OneqController();
@@ -45,6 +46,7 @@ class TrayHandler with TrayListener, WindowListener {
   TrayHandler._();
   String _icon = '';
   String _menuSig = '';
+  final Set<String> _seenLogins = {};
 
   static void start() {
     trayManager.addListener(_i);
@@ -59,6 +61,9 @@ class TrayHandler with TrayListener, WindowListener {
   }
 
   Future<void> _refresh() async {
+    // a login waiting for a confirmation brings the window up, once for each request
+    final fresh = controller.approvals.where((a) => _seenLogins.add(a.key)).toList();
+    if (fresh.isNotEmpty) await _show();
     final ext = Platform.isWindows ? 'ico' : 'png';
     final icon = 'assets/tray_$_state.$ext';
     if (icon != _icon) {
@@ -269,6 +274,7 @@ class _HomePageState extends State<HomePage> {
       ]),
       body: SafeArea(
         child: ListView(padding: const EdgeInsets.all(16), children: [
+          for (final a in c.approvals) AdminLoginCard(approval: a, onDecide: (ok) => c.decideAdminLogin(a.key, ok)),
           UpdateBanner(c: c),
           if (!c.active) ...[
             if (!configured)

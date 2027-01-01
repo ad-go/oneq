@@ -34,6 +34,8 @@ class OneqVpnService : VpnService() {
         private const val EXIT_DNS = "1.1.1.1"
         private const val CHANNEL = "oneq-status"
         private const val NOTIFICATION_ID = 1
+        private const val LOGIN_CHANNEL = "oneq-admin-login"
+        private const val LOGIN_NOTIFICATION_ID = 2
 
         @Volatile var running = false
         @Volatile var lastError = ""
@@ -152,6 +154,7 @@ class OneqVpnService : VpnService() {
                         break
                     }
                     notify("${s.optString("ip")} · $up peer${if (up == 1) "" else "s"} connected${hotspotProxy(socks)}")
+                    askForLogin(s.optJSONArray("approvals"))
                     // the VPN interface only carries the networks it was built with: build it again when the list changes
                     if (routeNets(s) != nets) {
                         rerouted = true
@@ -160,6 +163,7 @@ class OneqVpnService : VpnService() {
                 }
                 if (!sleep(3000)) break
             }
+            askForLogin(null)
             NativeCore.hotspotProxy("")
             NativeCore.stop()
             if (rerouted) continue
@@ -291,6 +295,36 @@ class OneqVpnService : VpnService() {
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Disconnect", stop).build())
             .build()
+    }
+
+    private var loginKeys = emptySet<String>()
+
+    /** A heads-up notification for admin logins waiting for a confirmation; the answer is given in the app. */
+    private fun askForLogin(requests: JSONArray?) {
+        val keys = (0 until (requests?.length() ?: 0)).map { requests!!.getJSONObject(it).optString("key") }.toSet()
+        if (keys == loginKeys) return
+        val added = keys - loginKeys
+        loginKeys = keys
+        val nm = getSystemService(NotificationManager::class.java)
+        if (keys.isEmpty()) {
+            nm.cancel(LOGIN_NOTIFICATION_ID)
+            return
+        }
+        if (added.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(LOGIN_CHANNEL) == null) {
+            nm.createNotificationChannel(NotificationChannel(LOGIN_CHANNEL, "Admin login confirmation", NotificationManager.IMPORTANCE_HIGH))
+        }
+        val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, LOGIN_CHANNEL) else Notification.Builder(this)
+        nm.notify(
+            LOGIN_NOTIFICATION_ID,
+            b.setSmallIcon(R.drawable.ic_stat_oneq)
+                .setContentTitle("Confirm admin login")
+                .setContentText("A login to the relay admin page waits for your answer.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+        )
     }
 
     private var lastText = ""

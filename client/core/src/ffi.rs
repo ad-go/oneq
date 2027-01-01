@@ -198,6 +198,16 @@ pub extern "C" fn oneq_status_json() -> *mut c_char {
     })
 }
 
+/// The user's answer to a pending admin login (`key` from `approvals` in the status). 0, or -1 when it is gone.
+#[no_mangle]
+pub extern "C" fn oneq_admin_decide(key: *const c_char, approve: c_int) -> c_int {
+    let Some(key) = cstr(key) else { return -1 };
+    match state().lock().unwrap().as_ref() {
+        Some(s) if s.status.decide(&key, approve != 0) => 0,
+        _ => -1,
+    }
+}
+
 /// Update check (blocking; call it from a background isolate/thread). Returns the JSON result object
 /// `{"current","latest","update_available","status","url","notes","asset","checked_at","error"}`; the cached result is returned unless
 /// `force != 0` (then at most one request per 60 s). Free the string with `oneq_free_string`.
