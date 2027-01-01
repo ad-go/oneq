@@ -42,7 +42,7 @@ rm pass.txt
 
 Relay și nod: `sudo apt-get install oneqrelay-go` sau `oneqnode-go`, apoi configurația din `/usr/share/doc/<pachet>/README.Debian`. Instalarea nu pornește și nu activează nimic; `apt-get upgrade` repornește serviciile deja pornite.
 
-Pachetele `oneqrelay`, `oneqnode` și `oneq-server` din același depozit sunt vechile variante Python, care nu mai sunt întreținute: nu le instala. Pachetele Go au alte nume pentru că nu citesc configurația celor vechi.
+Pachetele Go au sufixul `-go`; vechile pachete Python (`oneqrelay`, `oneqnode`, `oneq-server`) au fost scoase din depozit.
 
 Construire și publicare: binarele Linux, apoi `packaging/build-debs.sh BINDIR OUT` și, pe gazda depozitului, `reprepro -b /srv/apt/oneq includedeb trixie FIȘIER.deb`. Copiile publicate sunt și în `build/debian/`.
 
