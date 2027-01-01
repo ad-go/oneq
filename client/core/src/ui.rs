@@ -307,11 +307,56 @@ fn connect(c: &UiConfig, body: &Value) -> Result<String> {
     r.map(|_| "Service installed and started.".to_string())
 }
 
-fn service_action(c: &UiConfig, what: &str) -> Result<String> {
-    if !["start", "stop", "restart", "uninstall"].contains(&what) {
-        bail!("unknown action");
+/// `oneqclient service ...` arguments for an action of the control page or the macOS window.
+fn service_args(body: &Value) -> Result<Vec<String>> {
+    let what = body["action"].as_str().unwrap_or("");
+    let mut args = vec!["service".to_string(), what.to_string()];
+    match what {
+        "start" | "stop" | "restart" | "uninstall" => {}
+        "routing" => {
+            args.push(if body["accept_routes"] == true { "yes" } else { "no" }.into());
+            let exit = body["exit_node"].as_str().unwrap_or("");
+            if exit.starts_with('-') || exit.chars().any(char::is_control) {
+                bail!("bad exit node name");
+            }
+            if !exit.is_empty() {
+                args.push(exit.into());
+            }
+        }
+        "relays" => {
+            let list = body["relays"].as_array().filter(|a| !a.is_empty()).ok_or_else(|| anyhow!("no relays"))?;
+            for r in list {
+                let r = r.as_str().filter(|s| s.starts_with("https://") && !s.chars().any(|c| c.is_control() || c.is_whitespace()));
+                args.push(r.ok_or_else(|| anyhow!("relays must be https:// URLs"))?.into());
+            }
+        }
+        _ => bail!("unknown action"),
     }
-    run_elevated(&c.exe, &[(vec!["service".into(), what.into()], false)]).map(|_| format!("Service: {what} done."))
+    Ok(args)
+}
+
+fn service_action(c: &UiConfig, body: &Value) -> Result<String> {
+    let args = service_args(body)?;
+    let what = args[1].clone();
+    run_elevated(&c.exe, &[(args, false)]).map(|_| format!("Service: {what} done."))
+}
+
+/// Stops the node, asking for the administrator password: "Disconnect" and "Quit" of the macOS menu.
+#[cfg(target_os = "macos")]
+pub fn stop_service() -> Result<()> {
+    run_elevated(&std::env::current_exe()?, &[(vec!["service".into(), "stop".into()], false)]).map(|_| ())
+}
+
+/// Leaves the answer to an admin login where the service picks it up (only an administrator or the console user may).
+fn admin_decide(c: &UiConfig, body: &Value) -> Result<()> {
+    let (Some(key), Some(approve)) = (body["key"].as_str().filter(|k| !k.is_empty() && k.len() < 512), body["approve"].as_bool()) else {
+        bail!("key and approve are required");
+    };
+    let base = c.service_dir.join("approvals").join(new_token());
+    let tmp = base.with_extension("tmp");
+    std::fs::write(&tmp, json!({"key": key, "approve": approve}).to_string())?;
+    std::fs::rename(&tmp, base.with_extension("json"))?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------- HTTP
@@ -437,9 +482,12 @@ async fn handle(mut s: TcpStream, token: Arc<String>, cfg: Arc<UiConfig>, port: 
         }
         ("POST", "api/service") => {
             let c = cfg.clone();
-            let what = body["action"].as_str().unwrap_or("").to_string();
-            let r = tokio::task::spawn_blocking(move || service_action(&c, &what)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
+            let r = tokio::task::spawn_blocking(move || service_action(&c, &body)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
             json_reply(&mut s, r.map(|m| json!({"message": m}))).await
+        }
+        ("POST", "api/approval") => {
+            let r = admin_decide(&cfg, &body).map(|_| json!({"ok": true}));
+            json_reply(&mut s, r).await
         }
         ("POST", "api/export") => {
             let r = validate_settings(&body["settings"])
@@ -515,6 +563,27 @@ mod tests {
         let token = new_token();
         tokio::spawn(serve(l, token.clone(), c));
         (port, token)
+    }
+
+    #[test]
+    fn service_actions_and_admin_answers() {
+        let a = |v: Value| service_args(&v).map(|a| a.join(" "));
+        assert_eq!(a(json!({"action": "stop"})).unwrap(), "service stop");
+        assert_eq!(a(json!({"action": "routing", "accept_routes": true, "exit_node": "dock2"})).unwrap(), "service routing yes dock2");
+        assert_eq!(a(json!({"action": "relays", "relays": ["https://b", "https://a"]})).unwrap(), "service relays https://b https://a");
+        assert!(a(json!({"action": "routing", "exit_node": "--force"})).is_err());
+        assert!(a(json!({"action": "relays", "relays": ["http://a"]})).is_err());
+        assert!(a(json!({"action": "install"})).is_err());
+
+        let dir = std::env::temp_dir().join(format!("oneq-ui-decide-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("approvals")).unwrap();
+        let c = UiConfig { user_dir: dir.clone(), service_dir: dir.clone(), download_dir: dir.clone(), exe: dir.clone() };
+        admin_decide(&c, &json!({"key": "https://x|ab", "approve": false})).unwrap();
+        let file = std::fs::read_dir(dir.join("approvals")).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(file.extension().unwrap(), "json");
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap(), json!({"key": "https://x|ab", "approve": false}));
+        assert!(admin_decide(&c, &json!({"key": "k"})).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

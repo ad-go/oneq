@@ -37,6 +37,7 @@ unsafe impl Sync for Rt {}
 
 struct Ui {
     status_line: Id,
+    toggle_item: Id,
     update_item: Id,
     item: Id,
     icons: [Id; 3],
@@ -153,6 +154,7 @@ extern "C" fn refresh(_this: Id, _cmd: Sel, _arg: Id) {
         let s = nsstring(&text);
         send!(ui.status_line, "setTitle:" => (), Id: s);
         send!(button, "setToolTip:" => (), Id: s);
+        send!(ui.toggle_item, "setTitle:" => (), Id: nsstring(if st == 0 { "Connect" } else { "Disconnect" }));
         match UPDATE.lock().ok().and_then(|u| u.clone()) {
             Some((latest, _)) => {
                 send!(ui.update_item, "setTitle:" => (), Id: nsstring(&format!("Update available: {latest}…")));
@@ -213,6 +215,30 @@ extern "C" fn on_open(_this: Id, _cmd: Sel, _sender: Id) {
     open_ui();
 }
 
+/// "Settings…": the window reads this request and switches to its settings page.
+extern "C" fn on_settings(_this: Id, _cmd: Sel, _sender: Id) {
+    let _ = std::fs::write(crate::svc::user_dir().join("ui.show"), "settings");
+    open_ui();
+}
+
+/// Like the tray of the Windows app: disconnect stops the node; connect needs the password, so it opens the window.
+extern "C" fn on_toggle(_this: Id, _cmd: Sel, _sender: Id) {
+    if STATE.load(Ordering::SeqCst) == 0 {
+        open_ui();
+    } else {
+        std::thread::spawn(|| {
+            let _ = crate::ui::stop_service();
+        });
+    }
+}
+
+/// Logins to a relay's /admin waiting for a confirmation, as the service publishes them.
+fn waiting_logins() -> Vec<String> {
+    let Ok(data) = std::fs::read(crate::svc::service_dir().join("status.json")) else { return Vec::new() };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data) else { return Vec::new() };
+    v["snapshot"]["approvals"].as_array().map(|a| a.iter().filter_map(|x| x["key"].as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
 /// "Update available: x…": opens the release page in the browser (nothing is downloaded or installed here).
 extern "C" fn on_update(_this: Id, _cmd: Sel, _sender: Id) {
     if let Some((_, url)) = UPDATE.lock().ok().and_then(|u| u.clone()) {
@@ -237,6 +263,10 @@ fn set_update(r: &crate::update::UpdateResult) {
 }
 
 extern "C" fn on_quit(_this: Id, _cmd: Sel, _sender: Id) {
+    // quitting disconnects, as on Windows; a refused password prompt keeps the icon
+    if STATE.load(Ordering::SeqCst) != 0 && crate::ui::stop_service().is_err() {
+        return;
+    }
     if let Some((c, _)) = UI_CHILD.lock().unwrap().as_mut() {
         let _ = c.kill();
     }
@@ -269,6 +299,8 @@ pub fn run(open_on_start: bool) -> Result<()> {
         }
         let imp = |f: extern "C" fn(Id, Sel, Id)| f as usize as *mut c_void;
         (r.add_method)(cls, sel("openUI:"), imp(on_open), c"v@:@".as_ptr());
+        (r.add_method)(cls, sel("openSettings:"), imp(on_settings), c"v@:@".as_ptr());
+        (r.add_method)(cls, sel("toggleNode:"), imp(on_toggle), c"v@:@".as_ptr());
         (r.add_method)(cls, sel("updateAvailable:"), imp(on_update), c"v@:@".as_ptr());
         (r.add_method)(cls, sel("checkUpdate:"), imp(on_check), c"v@:@".as_ptr());
         (r.add_method)(cls, sel("quitApp:"), imp(on_quit), c"v@:@".as_ptr());
@@ -304,10 +336,13 @@ pub fn run(open_on_start: bool) -> Result<()> {
         send!(update_item, "setHidden:" => (), bool: true);
         send!(menu, "addItem:" => (), Id: update_item);
         send!(menu, "addItem:" => (), Id: mk("Open oneq…", Some("openUI:"), "o"));
+        send!(menu, "addItem:" => (), Id: mk("Settings…", Some("openSettings:"), ","));
+        let toggle_item = mk("Connect", Some("toggleNode:"), "");
+        send!(menu, "addItem:" => (), Id: toggle_item);
         send!(menu, "addItem:" => (), Id: mk("Check for updates", Some("checkUpdate:"), ""));
-        send!(menu, "addItem:" => (), Id: mk("Quit menu bar icon", Some("quitApp:"), "q"));
+        send!(menu, "addItem:" => (), Id: mk("Quit", Some("quitApp:"), "q"));
         send!(item, "setMenu:" => (), Id: menu);
-        let _ = UI.set(Ui { status_line, update_item, item, icons });
+        let _ = UI.set(Ui { status_line, toggle_item, update_item, item, icons });
 
         // automatic update check (while enabled in the settings of this user); the service's own result is read with the status
         if let Ok(h) = tokio::runtime::Handle::try_current() {
@@ -316,8 +351,13 @@ pub fn run(open_on_start: bool) -> Result<()> {
 
         // status polling: every 3 s in a thread, applied on the main thread
         let d = delegate as usize;
+        let mut seen = std::collections::HashSet::new();
         std::thread::spawn(move || loop {
             let (st, text) = read_status();
+            // a login waiting for a confirmation brings the window up, once for each request
+            if st != 0 && waiting_logins().into_iter().filter(|k| seen.insert(k.clone())).count() > 0 {
+                open_ui();
+            }
             STATE.store(st, Ordering::SeqCst);
             // newest knowledge wins: this process's own check, else the one the service published in status.json
             match crate::update::last() {

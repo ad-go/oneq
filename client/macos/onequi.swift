@@ -104,6 +104,14 @@ final class OState {
     var peers: [[String:Any]] { snap?["peers"] as? [[String:Any]] ?? [] }
     var updateMessage = ""
     var updateBusy  = false
+    /// admin logins answered here, hidden until the node drops them
+    var answered    = Set<String>()
+    var seenLogins  = Set<String>()
+    /// ways out of the chosen exit node (see egress.dart)
+    var egress: [[String:Any]] = []
+    var egressSelected = "auto"
+    var egressNode  = ""
+    var egressAt    = Date.distantPast
 }
 
 func keyFilePath() -> String {
@@ -530,6 +538,7 @@ final class RootVC: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         mainVC.onOpenSettings = { [weak self] in self?.showSettings() }
+        mainVC.onShowMain     = { [weak self] in self?.showMain() }
         settVC.onBack         = { [weak self] in self?.showMain() }
         settVC.onChanged      = { [weak self] in self?.mainVC.fetchStatus() }
         showMain()
@@ -569,6 +578,7 @@ final class MainVC: NSViewController {
     let api:   OneqAPI
     let state: OState
     var onOpenSettings: (() -> Void)?
+    var onShowMain: (() -> Void)?
     init(api: OneqAPI, state: OState) { self.api = api; self.state = state; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
     var timer: Timer?
@@ -595,7 +605,6 @@ final class MainVC: NSViewController {
         buildStaticBody()
         startPolling()
     }
-    override func viewWillDisappear() { timer?.invalidate() }
 
     // MARK: Chrome (header + separator + scroll)
     func buildChrome() {
@@ -719,6 +728,8 @@ final class MainVC: NSViewController {
         let snap  = json["snapshot"] as? [String:Any]
         let peers = snap?["peers"] as? [[String:Any]] ?? []
         state.snap = snap
+        takeRequests(snap)
+        refreshEgress(peers)
 
         // header chip
         let st = snap?["state"] as? String ?? ""
@@ -752,11 +763,17 @@ final class MainVC: NSViewController {
     // MARK: Dynamic rebuild
     func rebuildDynamic(snap: [String:Any]?, peers: [[String:Any]]) {
         let keep = 4  // configCard + connCard + pwRow + errorLbl
+        for v in bodyStack.arrangedSubviews where v.identifier?.rawValue == "approval" {
+            bodyStack.removeArrangedSubview(v); v.removeFromSuperview()
+        }
+        // the log stays open across refreshes
+        let logOpen = bodyStack.arrangedSubviews.contains { $0.identifier?.rawValue == "log-box" && !$0.isHidden }
         while bodyStack.arrangedSubviews.count > keep {
             let v = bodyStack.arrangedSubviews.last!
             bodyStack.removeArrangedSubview(v); v.removeFromSuperview()
         }
         guard state.active, let snap = snap else { return }
+        for (i, a) in waitingLogins(snap).enumerated() { addApprovalCard(a, at: i) }
 
         let ip = snap["ip"] as? String ?? ""; let prefix = snap["prefix"] as? Int ?? 0
         let comm = snap["community"] as? String ?? ""; let mtu = snap["mtu"] as? Int ?? 0
@@ -778,8 +795,25 @@ final class MainVC: NSViewController {
         pin(cs, in: card, t:10,l:12,b2:10,r:12)
         addRow(card)
 
-        // members
-        addRow(mklbl("Members", 13, .semibold))
+        // relays: the first one is the preferred one
+        if !state.settings.relays.isEmpty {
+            addRow(mklbl("Relays", 13, .semibold))
+            let current = snap["relay_url"] as? String ?? ""
+            for (i, r) in state.settings.relays.enumerated() {
+                let on = r == current && relay
+                let name = mklbl("\(on ? "☁︎ " : "  ")\(r)", 12, color: on ? .systemGreen : .labelColor)
+                let sub = mklbl(r == current ? (relay ? "Connected" : "Disconnected") : "Standby", 11, color: .secondaryLabelColor)
+                let sp = NSView(); sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                var views: [NSView] = [name, sub, sp]
+                if i > 0 {
+                    let b = NSButton(title: "Prefer", target: self, action: #selector(preferRelay(_:)))
+                    b.bezelStyle = .inline; b.identifier = NSUserInterfaceItemIdentifier(r); b.isEnabled = !state.busy
+                    views.append(b)
+                }
+                let row = NSStackView(views: views); row.spacing = 6; row.alignment = .centerY
+                addRow(row)
+            }
+        }
 
         // exit node selector
         let exitPeers = peers.filter { $0["exit_node"] as? Bool == true }
@@ -805,8 +839,38 @@ final class MainVC: NSViewController {
                 addExit(nm, nm, pub.isEmpty ? pip : "\(pip)  ·  \(pub)", on)
             }
             last?.bottomAnchor.constraint(equalTo: col.bottomAnchor).isActive = true
+            addRow(mklbl("Exit nodes", 13, .semibold))
             addRow(exitBox)
         }
+
+        // exit address
+        if !state.egress.isEmpty {
+            addRow(mklbl("Exit address", 13, .semibold))
+            for o in state.egress {
+                let id = o["id"] as? String ?? ""; let ips = o["ips"] as? [String] ?? []
+                let how = id == "auto" ? (ips.count > 1 ? "Automatic: the network behind the exit node rotates these" : "Automatic (default route)") : "Through \(id)"
+                let radio = NSButton(); radio.setButtonType(.radio)
+                radio.title = "\(ips.isEmpty ? "address not known yet" : ips.joined(separator: ", "))  —  \(how)"
+                radio.state = id == state.egressSelected ? .on : .off
+                radio.identifier = NSUserInterfaceItemIdentifier(id); radio.target = self; radio.action = #selector(egressTapped(_:))
+                addRow(radio)
+            }
+        }
+
+        // remote LAN
+        let routes = snap["announced_routes"] as? [[String:Any]] ?? []
+        if !routes.isEmpty {
+            addRow(mklbl("Remote LAN", 13, .semibold))
+            for r in routes {
+                let gw = r["gateway"] as? String ?? ""; let via = r["via"] as? String ?? ""
+                let box = NSButton(checkboxWithTitle: "\(r["net"] as? String ?? "")  —  via \(gw.isEmpty ? via : gw)", target: self, action: #selector(lanTapped(_:)))
+                box.state = state.settings.acceptRoutes ? .on : .off; box.isEnabled = !state.busy
+                addRow(box)
+            }
+        }
+
+        // members
+        addRow(mklbl("Members", 13, .semibold))
 
         // peer rows
         for p in peers {
@@ -845,12 +909,152 @@ final class MainVC: NSViewController {
             if let cv = logBox.contentView {
                 NSLayoutConstraint.activate([sv.topAnchor.constraint(equalTo: cv.topAnchor), sv.bottomAnchor.constraint(equalTo: cv.bottomAnchor), sv.leadingAnchor.constraint(equalTo: cv.leadingAnchor), sv.trailingAnchor.constraint(equalTo: cv.trailingAnchor)])
             }
-            logBox.isHidden = true
+            logBox.isHidden = !logOpen
+            disc.state = logOpen ? .on : .off
             addRow(disc)
             addRow(logBox)
             disc.identifier = NSUserInterfaceItemIdentifier("log-disc")
             logBox.identifier = NSUserInterfaceItemIdentifier("log-box")
         }
+    }
+
+    // MARK: Admin logins waiting for a confirmation
+    func waitingLogins(_ snap: [String:Any]) -> [[String:Any]] {
+        (snap["approvals"] as? [[String:Any]] ?? []).filter { !state.answered.contains($0["key"] as? String ?? "") }
+    }
+
+    /// A new request switches to this page and brings the window up; "Settings…" of the menu is honoured here too.
+    func takeRequests(_ snap: [String:Any]?) {
+        if state.active, let snap = snap {
+            var fresh = false
+            for a in waitingLogins(snap) where state.seenLogins.insert(a["key"] as? String ?? "").inserted { fresh = true }
+            if fresh {
+                onShowMain?()
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first?.makeKeyAndOrderFront(nil)
+            }
+        }
+        let show = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/oneq/ui.show")
+        if FileManager.default.fileExists(atPath: show.path) {
+            try? FileManager.default.removeItem(at: show)
+            onOpenSettings?()
+        }
+    }
+
+    func addApprovalCard(_ a: [String:Any], at index: Int) {
+        let card = mkBox(true); card.borderColor = .systemOrange
+        card.identifier = NSUserInterfaceItemIdentifier("approval")
+        let agent = a["agent"] as? String ?? ""
+        var lines = "Relay: \(a["relay"] as? String ?? "")\nFrom: \(a["ip"] as? String ?? "")"
+        if !agent.isEmpty { lines += "\n\(agent)" }
+        lines += "\nAsked \(a["age"] as? Int ?? 0) s ago\nApprove only if you are logging in right now."
+        let text = NSTextField(wrappingLabelWithString: lines); text.font = .systemFont(ofSize: 12)
+        func button(_ title: String, _ action: Selector) -> NSButton {
+            let b = NSButton(title: title, target: self, action: action)
+            b.identifier = NSUserInterfaceItemIdentifier(a["key"] as? String ?? ""); return b
+        }
+        let buttons = NSStackView(views: [button("Refuse", #selector(refuseLogin(_:))), button("Approve", #selector(approveLogin(_:)))])
+        let col = NSStackView(views: [mklbl("Admin login waiting", 13, .semibold), text, buttons])
+        col.orientation = .vertical; col.alignment = .leading; col.spacing = 6
+        pin(col, in: card, t:10,l:12,b2:10,r:12)
+        bodyStack.insertArrangedSubview(card, at: index)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.widthAnchor.constraint(equalTo: bodyStack.widthAnchor, constant: -32).isActive = true
+    }
+
+    @objc func approveLogin(_ sender: NSButton) { decide(sender, true) }
+    @objc func refuseLogin(_ sender: NSButton) { decide(sender, false) }
+    private func decide(_ sender: NSButton, _ approve: Bool) {
+        let key = sender.identifier?.rawValue ?? ""
+        state.answered.insert(key)
+        api.post("api/approval", ["key": key, "approve": approve]) { [weak self] resp in
+            if resp?["ok"] == nil {
+                self?.state.answered.remove(key)
+                self?.showError("Admin login: \(resp?["error"] as? String ?? "oneqclient is not running")")
+            }
+            self?.fetchStatus()
+        }
+        fetchStatus()
+    }
+
+    // MARK: Changes handed to the running node
+    func showError(_ msg: String) { errorLbl.stringValue = msg; errorLbl.isHidden = false }
+
+    /// `service routing` / `service relays` ask for the administrator password; on refusal the old choice comes back.
+    func apply(_ body: [String:Any], undo: @escaping () -> Void) {
+        errorLbl.isHidden = true
+        let save = { [weak self] in
+            guard let self = self else { return }
+            self.api.post("api/settings", self.state.settings.toJSON()) { _ in self.fetchStatus() }
+        }
+        guard state.active else { save(); return }
+        state.busy = true
+        api.post("api/service", body) { [weak self] resp in
+            self?.state.busy = false
+            if let err = resp?["error"] as? String { undo(); self?.showError(err); self?.fetchStatus() } else { save() }
+        }
+    }
+
+    func applyRouting(exitNode: String, acceptRoutes: Bool) {
+        let before = (state.settings.exitNode, state.settings.acceptRoutes)
+        state.settings.exitNode = exitNode; state.settings.acceptRoutes = acceptRoutes
+        apply(["action": "routing", "exit_node": exitNode, "accept_routes": acceptRoutes]) { [weak self] in
+            self?.state.settings.exitNode = before.0; self?.state.settings.acceptRoutes = before.1
+        }
+    }
+
+    @objc func lanTapped(_ sender: NSButton) { applyRouting(exitNode: state.settings.exitNode, acceptRoutes: sender.state == .on) }
+
+    @objc func preferRelay(_ sender: NSButton) {
+        let relay = sender.identifier?.rawValue ?? ""
+        let before = state.settings.relays
+        guard !state.busy, before.contains(relay) else { return }
+        state.settings.relays = [relay] + before.filter { $0 != relay }
+        apply(["action": "relays", "relays": state.settings.relays]) { [weak self] in self?.state.settings.relays = before }
+    }
+
+    // MARK: Exit address (served by the exit node on its mesh address)
+    func refreshEgress(_ peers: [[String:Any]]) {
+        let peer = peers.first { $0["exit_node"] as? Bool == true && $0["session"] as? Bool == true && ($0["name"] as? String) == state.settings.exitNode }
+        let ip = state.active ? (peer?["ip"] as? String ?? "") : ""
+        if ip == state.egressNode && (ip.isEmpty || Date().timeIntervalSince(state.egressAt) < 30) { return }
+        if ip != state.egressNode { state.egress = [] }
+        state.egressNode = ip; state.egressAt = Date()
+        if !ip.isEmpty { egressRequest(ip, select: nil) }
+    }
+
+    func egressRequest(_ ip: String, select: String?) {
+        guard let url = URL(string: "http://\(ip):8470/v1/egress") else { return }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        if let id = select {
+            req.httpMethod = "POST"
+            req.setValue("1", forHTTPHeaderField: "X-Oneq")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["id": id])
+        }
+        let config = URLSessionConfiguration.ephemeral; config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config)
+        session.dataTask(with: req) { [weak self] data, resp, err in
+            let ok = (resp as? HTTPURLResponse)?.statusCode == 200
+            let j = ok ? data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] } : nil
+            DispatchQueue.main.async {
+                guard let self = self, ip == self.state.egressNode else { return }
+                let options = j?["egress"] as? [[String:Any]] ?? []
+                // nothing to show when there is only one way out with one address
+                if options.count > 1 || options.contains(where: { ($0["ips"] as? [String] ?? []).count > 1 }) {
+                    self.state.egress = options; self.state.egressSelected = j?["selected"] as? String ?? "auto"
+                } else if select == nil {
+                    self.state.egress = []
+                } else {
+                    self.showError("exit node: \(err?.localizedDescription ?? "refused")")
+                }
+            }
+        }.resume()
+        session.finishTasksAndInvalidate()
+    }
+
+    @objc func egressTapped(_ sender: NSButton) {
+        if !state.egressNode.isEmpty { egressRequest(state.egressNode, select: sender.identifier?.rawValue ?? "auto") }
     }
 
     @objc func toggleLog(_ sender: NSButton) {
@@ -878,10 +1082,9 @@ final class MainVC: NSViewController {
 
     @objc func radioTapped(_ sender: NSButton) {
         let id = sender.identifier?.rawValue ?? ""; let val = id.hasPrefix("exit:") ? String(id.dropFirst(5)) : ""
-        state.settings.exitNode = val
         func walk(_ v: NSView) { for sub in v.subviews { if let btn = sub as? NSButton, let bid = btn.identifier?.rawValue, bid.hasPrefix("exit:") { btn.state = bid == "exit:\(val)" ? .on : .off }; walk(sub) } }
         walk(bodyStack)
-        let j = state.settings.toJSON(); api.post("api/settings", j) { _ in }
+        applyRouting(exitNode: val, acceptRoutes: state.settings.acceptRoutes)
     }
 
     @objc func toggleConnect() {
@@ -943,7 +1146,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.setFrameAutosaveName("OneqUI"); window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+    // closing the window only hides it, as on Windows: the password stays in memory and a login request can show it
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
 }
 
 let app = NSApplication.shared; app.setActivationPolicy(.regular)
