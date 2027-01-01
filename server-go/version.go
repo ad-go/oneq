@@ -51,4 +51,5 @@ package main
 // existing manual oneq-gateway script already running on m and dev without that being a real
 // decision.
 // 0.10.0: -admin-approvers, /admin logins confirmed from the operator's oneq clients (approval.go).
-const Version = "0.10.0"
+// 0.10.1: -trusted-proxy, so the approval shows and limits the real client address behind a reverse proxy.
+const Version = "0.10.1"

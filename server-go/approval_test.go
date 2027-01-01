@@ -242,3 +242,24 @@ func testKemPub(t *testing.T) []byte {
 	}
 	return dk.EncapsulationKey().Bytes()
 }
+
+func TestRequesterIPBehindProxies(t *testing.T) {
+	a := &approvals{proxies: parseProxies("172.172.0.0/16, 192.0.2.1")}
+	for _, c := range []struct{ peer, xff, want string }{
+		{"172.172.0.4", "203.0.113.5", "203.0.113.5"},
+		{"172.172.0.4", "10.0.0.99, 203.0.113.5", "203.0.113.5"}, // the left entry was written by the client
+		{"127.0.0.1", "203.0.113.5, 172.172.0.9", "203.0.113.5"},  // a local nginx behind the outer proxy
+		{"192.0.2.1", "", "192.0.2.1"},
+		{"198.51.100.7", "203.0.113.5", "198.51.100.7"}, // not a proxy: its header is ignored
+		{"172.172.0.4", "junk", "172.172.0.4"},
+	} {
+		req := httptest.NewRequest("POST", "/admin/api/approval", nil)
+		req.RemoteAddr = c.peer + ":1000"
+		if c.xff != "" {
+			req.Header.Set("X-Forwarded-For", c.xff)
+		}
+		if got := a.requesterIP(req); got != c.want {
+			t.Errorf("peer %s xff %q: %s, want %s", c.peer, c.xff, got, c.want)
+		}
+	}
+}

@@ -162,6 +162,7 @@ func main() {
 	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional). Never pass a real secret this way; use -admin-totp-file instead.")
 	adminTotpFile := flag.String("admin-totp-file", "", "oneqtotp.py's TotpStore JSON file ({\"secret\":...}); only the secret field is used here (recovery codes and persisted replay protection aren't ported, see totp.go). Takes precedence over -admin-totp-secret.")
 	adminApprovers := flag.String("admin-approvers", "", "community/user accounts, comma separated, whose connected oneq clients may confirm a login to /admin (no password, no code). Anyone holding one of these account passwords can enroll a device that approves.")
+	trustedProxy := flag.String("trusted-proxy", "", "addresses or CIDR networks of reverse proxies, comma separated, whose X-Forwarded-For names the client of an admin approval request (loopback is always trusted)")
 	requirePoP := flag.Bool("require-pop", false, "every node registration must prove possession of its private key (pop.go)")
 	tlsCert := flag.String("tls-cert", "", "PEM certificate file: serves HTTPS (post-quantum-only, see tls.go) instead of plain HTTP when this and -tls-key are both given")
 	tlsKey := flag.String("tls-key", "", "PEM private key file matching -tls-cert")
@@ -187,11 +188,11 @@ func main() {
 		return
 	}
 	runAsServiceOrForeground(func() { runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community,
-		seedUser, stunPort, adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, requirePoP, tlsCert, tlsKey) })
+		seedUser, stunPort, adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, trustedProxy, requirePoP, tlsCert, tlsKey) })
 }
 
 func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community, seedUser *string, stunPort *int,
-	adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers *string, requirePoP *bool, tlsCert, tlsKey *string) {
+	adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, trustedProxy *string, requirePoP *bool, tlsCert, tlsKey *string) {
 	fedPeers := flag.Args() // positional args: base URLs of peer relays to dial out to, e.g. http://127.0.0.1:8089
 	log.Printf("oneqrelay-go %s starting", Version)
 
@@ -318,6 +319,9 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		}
 	}
 	approv := newApprovals(*adminApprovers, popSecret)
+	if approv != nil {
+		approv.proxies = parseProxies(*trustedProxy)
+	}
 	if adminPasswordResolved != "" || approv != nil {
 		acfg := &adminConfig{password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret}
 		mux.HandleFunc("GET /admin/", handleAdminPage())

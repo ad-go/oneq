@@ -52,6 +52,7 @@ type approvals struct {
 	approvers map[string]bool // "community/user"
 	reqs      map[string]*approvalReq
 	popSecret []byte
+	proxies   []*net.IPNet
 	now       func() time.Time
 }
 
@@ -90,14 +91,58 @@ func (a *approvals) expire() {
 	}
 }
 
-// requesterIP is what the approver is shown and what the limits count. A proxy on this host (loopback) is trusted
-// to name the real client; anything else is taken from the connection.
-func requesterIP(req *http.Request) string {
+// parseProxies reads -trusted-proxy: comma separated addresses or CIDR networks.
+func parseProxies(list string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, e := range strings.Split(list, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if ip := net.ParseIP(e); ip != nil {
+			if ip.To4() != nil {
+				e += "/32"
+			} else {
+				e += "/128"
+			}
+		}
+		if _, n, err := net.ParseCIDR(e); err == nil {
+			out = append(out, n)
+		} else {
+			log.Printf("-trusted-proxy: %q ignored", e)
+		}
+	}
+	return out
+}
+
+// requesterIP is what the approver is shown and what the limits count. A proxy on this host (loopback) or one named
+// by -trusted-proxy is believed about who it forwards for: X-Forwarded-For is read from the right, past other trusted
+// proxies, so entries the client wrote itself (further left) are never used.
+func (a *approvals) requesterIP(req *http.Request) string {
+	trusted := func(ip net.IP) bool {
+		if ip.IsLoopback() {
+			return true
+		}
+		for _, n := range a.proxies {
+			if n.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
 	ip := clientIP(req)
-	if p := net.ParseIP(ip); p != nil && p.IsLoopback() {
-		list := strings.Split(req.Header.Get("X-Forwarded-For"), ",")
-		if last := net.ParseIP(strings.TrimSpace(list[len(list)-1])); last != nil {
-			return last.String()
+	if p := net.ParseIP(ip); p == nil || !trusted(p) {
+		return ip
+	}
+	list := strings.Split(strings.Join(req.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(list) - 1; i >= 0; i-- {
+		hop := net.ParseIP(strings.TrimSpace(list[i]))
+		if hop == nil {
+			break
+		}
+		ip = hop.String()
+		if !trusted(hop) {
+			break
 		}
 	}
 	return ip
@@ -111,7 +156,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 // handleRequest: POST /admin/api/approval (the browser).
 func (a *approvals) handleRequest(guard *loginGuard) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
-		ip := requesterIP(req)
+		ip := a.requesterIP(req)
 		if guard.blocked("approval-ip:"+ip) > 0 {
 			http.Error(w, "too many refused requests, retry later", http.StatusTooManyRequests)
 			return
