@@ -1,4 +1,4 @@
-//! Logins to a relay's /admin page waiting for this device's confirmation (server-go/approval.go).
+//! Logins to a relay's /admin page waiting for this device's confirmation (relay/approval.go).
 //!
 //! The page can be opened on any relay while this node is connected to another one, so every configured relay is
 //! asked, each by its own task with its own [`Control`]. A decision proves possession of the node key over a

@@ -1,4 +1,4 @@
-// oneqnode-go: a minimal tunmesh-pq/v2 node (see crypto.go) with a real TAP interface, proving the
+// oneqnode: a minimal tunmesh-pq/v2 node (see crypto.go) with a real TAP interface, proving the
 // full data path — not just the handshake math verified in crypto_test.go, but actual Ethernet
 // frames (a real `ping`) flowing TAP -> encrypt -> transport -> decrypt -> TAP between instances.
 // Two modes: direct UDP P2P between exactly two instances (peer address and public key given on the
@@ -84,7 +84,7 @@ func main() {
 	// probe its own routing table or internet reachability, it only repeats what it's told.
 	deviceName := flag.String("device-name", "", "device name sent to relays before login, so a new node shows up identifiable in /admin while pending approval (relay mode; default: hostname)")
 	serial := flag.String("serial", "", "device serial number sent to relays before login, alongside -device-name (relay mode; optional, not auto-detected)")
-	exitCapable := flag.Bool("exit-capable", false, "tell relays this node could serve as an exit node, before login (relay mode; the operator still has to turn it on in /admin — see server-go/README.md)")
+	exitCapable := flag.Bool("exit-capable", false, "tell relays this node could serve as an exit node, before login (relay mode; the operator still has to turn it on in /admin — see relay/README.md)")
 	var routableNets stringSliceFlag
 	flag.Var(&routableNets, "routable-net", "a network this node could route (CIDR), told to relays before login; repeat for more than one (relay mode)")
 
@@ -100,7 +100,7 @@ func main() {
 
 	flag.Parse()
 	if *showVersion {
-		fmt.Println("oneqnode-go " + Version)
+		fmt.Println("oneqnode " + Version)
 		return
 	}
 	if *natcheck != "" {

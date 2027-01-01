@@ -1,4 +1,4 @@
-// control.go: the node side of server-go's live admin-push channel (see ../control.go's header
+// control.go: the node side of the relay's live admin-push channel (see ../control.go's header
 // for the full design and the reasoning behind each choice below).
 package main
 
@@ -16,7 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// controlMsg mirrors server-go's control.go byte for byte — see that file for field meaning.
+// controlMsg mirrors the relay's control.go byte for byte — see that file for field meaning.
 type controlMsg struct {
 	DeviceName *string  `json:"device_name,omitempty"`
 	Serial     *string  `json:"serial,omitempty"`

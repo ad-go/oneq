@@ -1,8 +1,8 @@
-// Post-quantum-only TLS, client side — mirrors server-go/tls.go (duplicated, not imported: these
+// Post-quantum-only TLS, client side — mirrors relay/tls.go (duplicated, not imported: these
 // are two separate main packages) and server/pqtls.py's client_context: TLS 1.3 only, a single
 // key-exchange group (hybrid X25519 + ML-KEM-768). Used for both the HTTP calls (relayclient.go)
 // and the WebSocket data-plane connection (main.go's runRelayMode) whenever the relay URL is
-// https/wss — plain http/ws is unaffected. See server-go/tls.go's header for the interop note and
+// https/wss — plain http/ws is unaffected. See relay/tls.go's header for the interop note and
 // the cipher-suite caveat (same here).
 package main
 

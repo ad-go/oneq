@@ -1,5 +1,5 @@
 //! Encrypted settings files. Every client exports and imports only this envelope, keyed by the user's account
-//! password. It is the same format as `server-go/exportcrypto` (the admin page's download): the key is derived with
+//! password. It is the same format as `relay/exportcrypto` (the admin page's download): the key is derived with
 //! Argon2id (64 MiB, 3 passes), then AES-256-GCM. Version 1 files (scrypt) are still read.
 
 use anyhow::{anyhow, bail, Result};

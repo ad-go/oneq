@@ -18,7 +18,7 @@ func TestAnnounceAgainstRealRelay(t *testing.T) {
 	dir := t.TempDir()
 	relayBin := filepath.Join(dir, "oneqrelay-test.exe")
 	build := exec.Command("go", "build", "-o", relayBin, ".")
-	build.Dir = ".." // server-go root, where the relay's main package lives
+	build.Dir = ".." // the relay root, where the relay's main package lives
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build relay: %v: %s", err, out)
 	}

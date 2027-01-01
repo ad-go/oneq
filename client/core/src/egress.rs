@@ -1,5 +1,5 @@
 //! Which way out of the exit node our internet traffic takes, when that node has more than one
-//! (`oneqnode-go -egress`). The node serves this over plain HTTP on its mesh address and identifies
+//! (`oneqnode -egress`). The node serves this over plain HTTP on its mesh address and identifies
 //! us by our own mesh address; it also remembers the choice.
 
 use anyhow::{bail, Context, Result};

@@ -75,7 +75,7 @@ func (t *udpTransport) Recv() ([]byte, error) {
 func (t *udpTransport) Close() error { return t.conn.Close() }
 
 // --- via relay: GET /v1/relay?comm=X&node=HEX32 (WebSocket), binary frames are
-// dst_node_id(16) + payload outbound, src_node_id(16) + payload inbound — see server-go/main.go's
+// dst_node_id(16) + payload outbound, src_node_id(16) + payload inbound — see relay/main.go's
 // handleRelay and server/oneqrelay.py's h_relay/route for the server side of this framing.
 //
 // relayMux multiplexes that one WebSocket across every peer this node talks to: writes carry the

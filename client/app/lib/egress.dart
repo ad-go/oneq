@@ -1,5 +1,5 @@
 /// Which way out of the exit node our traffic takes, when that node has more than one
-/// (`oneqnode-go -egress`): it serves the choices over HTTP on its mesh address.
+/// (`oneqnode -egress`): it serves the choices over HTTP on its mesh address.
 library;
 
 import 'dart:convert';

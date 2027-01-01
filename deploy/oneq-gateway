@@ -31,7 +31,7 @@ net_iface() {
     ip -o route get "$probe" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1
 }
 
-# Exit mode: every interface with a default route in any table is a way out (oneqnode-go -egress lets
+# Exit mode: every interface with a default route in any table is a way out (oneqnode -egress lets
 # members choose among them).
 exit_ifaces() {
     { echo "$OUT"; ip -o -4 route show table all default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p'; } |

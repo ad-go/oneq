@@ -1,4 +1,4 @@
-// relayclient: the HTTP side of talking to a server-go relay (or, in principle, the real
+// relayclient: the HTTP side of talking to a oneq relay (or, in principle, the real
 // oneqrelay.py — the wire format matches) before the WebSocket data-plane connection in
 // transport.go takes over: login for a bearer token, register this node's key for an address, and
 // look up a peer's public key by node id.

@@ -7,8 +7,8 @@ nu pot citi traficul. Proiect educațional, **fără audit criptografic independ
 
 | Director | Conținut |
 |---|---|
-| `server-go/` | releul `oneqrelay` și pagina `/admin` ([README](server-go/README.md)) |
-| `server-go/node/` | nodul Linux `oneqnode-go` ([README](server-go/node/README.md)) |
+| `relay/` | releul `oneqrelay` și pagina `/admin` ([README](relay/README.md)) |
+| `relay/node/` | nodul Linux `oneqnode` ([README](relay/node/README.md)) |
 | `client/` | clientul `oneqclient` (Rust), aplicația Flutter, extensia de browser ([README](client/README.md)) |
 | `packaging/` | pachetele Debian și directorul de descărcări |
 | `build/` | locul în care se adună pachetele construite ([README](build/README.md)) |

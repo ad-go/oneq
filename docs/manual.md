@@ -6,7 +6,7 @@ oneq este o rețea privată (mesh VPN, Ethernet virtual) cu schimb de chei post-
 |---|---|---|
 | Releu | `oneqrelay` | ține registrul (comunități, useri, noduri), releează traficul când nodurile nu se pot atinge direct, oferă pagina `/admin` |
 | Client | `oneqclient` + aplicația oneq | un dispozitiv din rețea (Windows, macOS, Linux, Android) |
-| Nod | `oneqnode-go` | nod Linux pe interfață TAP, pentru servere și gateway-uri |
+| Nod | `oneqnode` | nod Linux pe interfață TAP, pentru servere și gateway-uri |
 
 O **comunitate** este o rețea: are un subnet și userii ei. Un **user** are o parolă cu care își conectează dispozitivele.
 
@@ -61,14 +61,14 @@ Fișierele trebuie să aibă modul 600.
 
 ```bash
 sudo apt-get install oneqrelay
-sudo sh -c 'umask 077; cat > /etc/oneq/relay-go.env' <<'EOF'
-ONEQRELAY_ARGS=-addr :443 -community casa/10.10.0.0/24 -tls-cert /etc/oneq/tls.crt -tls-key /etc/oneq/tls.key -stun-port 3478 -require-pop -admin-password-file /etc/oneq/admin.pw -admin-totp-file /var/lib/oneq/relay-go/admin.totp
+sudo sh -c 'umask 077; cat > /etc/oneq/relay.env' <<'EOF'
+ONEQRELAY_ARGS=-addr :443 -community casa/10.10.0.0/24 -tls-cert /etc/oneq/tls.crt -tls-key /etc/oneq/tls.key -stun-port 3478 -require-pop -admin-password-file /etc/oneq/admin.pw -admin-totp-file /var/lib/oneq/relay/admin.totp
 EOF
 sudo systemctl enable --now oneqrelay
 journalctl -u oneqrelay -f
 ```
 
-Baza de date și cheia ei sunt în `/var/lib/oneq/relay-go`. Fă-le copie de siguranță împreună.
+Baza de date și cheia ei sunt în `/var/lib/oneq/relay`. Fă-le copie de siguranță împreună.
 
 ### 2.4 Windows
 
@@ -221,16 +221,18 @@ Copiază `oneq-client-android-arm64.apk` pe telefon și deschide-l (permite inst
 
 `oneqclient proxy ...` intră în rețea fără drepturi de administrator și oferă un proxy SOCKS5 local; extensia (`oneq-browser-chromium.zip` sau `oneq-browser-firefox.zip`) trimite prin el numai adresele oneq. Instalare: dezarhivezi și încarci extensia din pagina de extensii a browserului. Detalii: [client/browser/README.md](../client/browser/README.md).
 
-## 5. Nodul Linux (`oneqnode-go`)
+## 5. Nodul Linux (`oneqnode`)
+
+La trecerea de la pachetul `oneqnode-go`, instalează `oneqnode` și pornește din nou fiecare instanță: `sudo systemctl enable --now oneqnode@oneq0` (setările și cheia rămân).
 
 ```bash
-sudo apt-get install oneqnode-go
+sudo apt-get install oneqnode
 sudo install -d -m 700 /etc/oneq
 sudo sh -c 'umask 077; cat > /etc/oneq/oneq0.password'      # parola userului, apoi Ctrl-D
 sudo sh -c 'umask 077; cat > /etc/oneq/oneq0.env' <<'EOF'
 ONEQNODE_ARGS=-relay-url "https://relay.example.org" -community casa -user ana -password-file /etc/oneq/oneq0.password
 EOF
-sudo systemctl enable --now oneqnode-go@oneq0
+sudo systemctl enable --now oneqnode@oneq0
 ```
 
 ## 6. Rețele rutate și exit node
@@ -245,11 +247,12 @@ Până la 4 noduri pot anunța aceeași rețea; clientul folosește unul care r�
 
 ## 7. Întreținere și probleme
 
+- **Releu de la o versiune cu `relay-go`:** `sudo apt-get install oneqrelay` mută singur setările în `/etc/oneq/relay.env` și baza în `/var/lib/oneq/relay` (copia veche rămâne cu sufixul `.old`).
 - **Actualizare:** Debian `sudo apt-get update && sudo apt-get upgrade`; restul: instalezi pachetul nou peste cel vechi. La relee federate, actualizează-le pe rând.
 - **Copie de siguranță:** baza de date și `master.key` ale releului, plus fișierele de secrete.
 - **„too many failures”:** prea multe parole greșite; așteaptă.
 - **Codul TOTP este refuzat:** verifică ceasul telefonului și al releului.
-- **Conexiunile merg prin releu, nu direct:** verifică porturile UDP STUN; `oneqnode-go -natcheck relay.example.org:3478` arată tipul de NAT.
+- **Conexiunile merg prin releu, nu direct:** verifică porturile UDP STUN; `oneqnode -natcheck relay.example.org:3478` arată tipul de NAT.
 - **Jurnale:** `journalctl -u oneqrelay`, `journalctl -u oneqclient`; Windows: `client.log` în `C:\ProgramData\oneq`; macOS: `/Library/Application Support/oneq/client.log`.
 
 ## Limite

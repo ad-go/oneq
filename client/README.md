@@ -37,7 +37,7 @@ Parola se dă numai din fișier sau din `ONEQ_PASSWORD`, niciodată ca argument.
 ## Rute și delegare
 
 `--accept-routes` folosește rețelele private rutate printr-un gateway (numai RFC 1918 și 100.64.0.0/10, în afara subnetului oneq); dacă mai multe gateway-uri anunță
-aceeași rețea, se folosește cel cu prioritatea cea mai bună care răspunde. Clientul nu este el însuși gateway: pentru asta folosește `oneqnode-go`.
+aceeași rețea, se folosește cel cu prioritatea cea mai bună care răspunde. Clientul nu este el însuși gateway: pentru asta folosește `oneqnode`.
 `--relay-offer` permite nodului să releeze pentru alți membri, după delegare; `--no-delegates` ignoră nodurile delegate.
 
 ## NAT

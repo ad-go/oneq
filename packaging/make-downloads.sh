@@ -24,16 +24,16 @@ for b in chromium firefox; do
 done
 put "$(newest oneqclient)"  oneqclient_amd64.deb
 put "$(newest oneqrelay)"   oneqrelay_amd64.deb
-put "$(newest oneqnode-go)" oneqnode_amd64.deb
+put "$(newest oneqnode)" oneqnode_amd64.deb
 
 gobuild() { # DIR OS ARCH NAME
     (cd "$ROOT/$1" && CGO_ENABLED=0 GOOS=$2 GOARCH=$3 go build -trimpath -ldflags="-s -w" -o "$OUT/$4" .) && echo "ok       $4"
 }
 for arch in amd64 arm64; do
-    gobuild server-go linux   $arch oneqrelay-linux-$arch
-    gobuild server-go darwin  $arch oneqrelay-macos-$arch
-    gobuild server-go windows $arch oneqrelay-windows-$arch.exe
-    gobuild server-go/node linux $arch oneqnode-linux-$arch
+    gobuild relay linux   $arch oneqrelay-linux-$arch
+    gobuild relay darwin  $arch oneqrelay-macos-$arch
+    gobuild relay windows $arch oneqrelay-windows-$arch.exe
+    gobuild relay/node linux $arch oneqnode-linux-$arch
 done
 
 (cd "$OUT" && find . -maxdepth 1 -type f ! -name SHA256SUMS | sed 's|^\./||' | sort | xargs sha256sum > SHA256SUMS)

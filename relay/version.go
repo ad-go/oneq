@@ -1,6 +1,6 @@
 package main
 
-// Version of this component (server-go), independent of the project's main 0.0.3 release (the
+// Version of this component (relay), independent of the project's main 0.0.3 release (the
 // Python relay/node and Rust client) — a separate, experimental prototype. Bump it whenever this
 // directory's behavior changes.
 //
@@ -21,7 +21,7 @@ package main
 // handleAnnounce), landing as a Pending registry row that the admin page lists separately, with
 // approve (picks an owner, allocates IP/MAC the same way a normal first join does) and reject (the
 // existing node delete); the node-edit view surfaces the self-reported hints next to the
-// operator's own exit-node/routed-network controls. server-go/node has the client side
+// operator's own exit-node/routed-network controls. relay/node has the client side
 // (announce.go) on by default, plus -device-name/-serial/-exit-capable/-routable-net flags.
 //
 // The admin page also has a Users section (add/edit role-maxnodes-password-disabled/delete,
@@ -59,4 +59,4 @@ package main
 // 0.13.1: the enrollment is recorded beside the database (the TOTP directory is read-only under systemd).
 // 0.14.0: community accounts log in to /admin (own community only, own TOTP).
 // 0.15.0: the program is called oneqrelay; /admin has a Downloads page.
-const Version = "0.15.0"
+const Version = "0.16.0"

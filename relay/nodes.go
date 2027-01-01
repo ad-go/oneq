@@ -4,7 +4,7 @@
 // ownership/quota rules, and oneqrelay.py's h_put_node/h_list_nodes response shapes, including
 // proof-of-possession (pop.go) and the offer/relay-delegation/exit-node/routes fields routes.go and
 // relay.go add elsewhere. Still skips: NAT info beyond a bare type string (no endpoints/rendezvous
-// — the node doesn't do NAT traversal yet either, see server-go/node/README.md), per-community-
+// — the node doesn't do NAT traversal yet either, see relay/node/README.md), per-community-
 // relay federation attachment tracking (relay_at) — see main.go's file header for the rest.
 package main
 

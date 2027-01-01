@@ -78,7 +78,7 @@ func installWindowsServiceAndExit() error {
 	defer m.Disconnect()
 	s, err := m.CreateService(windowsServiceName, exe, mgr.Config{
 		DisplayName: "oneqrelay (oneq mesh relay)",
-		Description: "server-go relay for the oneq post-quantum mesh (experimental Go rewrite)",
+		Description: "oneq relay for the oneq post-quantum mesh (experimental Go rewrite)",
 		StartType:   mgr.StartAutomatic,
 	}, args...)
 	if err != nil {

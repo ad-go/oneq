@@ -1,11 +1,11 @@
-// Pre-login enrollment: POST /v1/c/{comm}/announce[/{nid}/challenge] (server-go's nodes.go,
+// Pre-login enrollment: POST /v1/c/{comm}/announce[/{nid}/challenge] (the relay's nodes.go,
 // handleAnnounce's header) — a node introduces itself to a relay proving only possession of its
 // own key (pop.go's answerChallenge), before it has ever logged in with a community account. Used
 // to create/refresh a Pending registry row carrying this node's device name/serial and its
 // self-reported exit/routing capability, which the operator reviews and approves in /admin
-// (server-go's admin.go) — see runRelayMode's call to announceToRelays, right before dialRelayClient.
+// (the relay's admin.go) — see runRelayMode's call to announceToRelays, right before dialRelayClient.
 //
-// Best-effort by design: a relay that doesn't have this endpoint yet (an older server-go, or the
+// Best-effort by design: a relay that doesn't have this endpoint yet (an older the relay, or the
 // real oneqrelay.py, which doesn't implement it at all) just 404s, logged and ignored — this must
 // never block a node that only wants to log in and mesh normally.
 package main

@@ -4,7 +4,7 @@
 // cross-language check). Scope: login, overview, node delete, community/user CRUD (see
 // handleAdminCommAdd etc. below), and a Users section (add/edit/delete, with owner pickers on node
 // edit/approve as dropdowns), community add/edit/delete — not federation peer management, which
-// stays API-only (see server-go/README.md). The page itself is in static/. Validation mirrors oneqadmin.py's
+// stays API-only (see relay/README.md). The page itself is in static/. Validation mirrors oneqadmin.py's
 // h_comm_add/h_comm_edit/h_comm_del/h_user_add/h_user_edit/h_user_del and meshdb.py's
 // create_community/update_community/delete_community/add_user/update_user/set_password/
 // set_disabled/delete_user.

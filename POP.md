@@ -42,5 +42,5 @@ Switches: `oneqrelay --require-pop` / `require_pop = yes` in `relay.conf`. Turn 
 
 ## Tests
 
-Go: `server-go/pop_test.go` (challenge/response codec, bad-proof rejection), `server-go/control_test.go` (a bad PoP on the control WebSocket is rejected). Rust: unit test of `Identity::pop_answer`
+Go: `relay/pop_test.go` (challenge/response codec, bad-proof rejection), `relay/control_test.go` (a bad PoP on the control WebSocket is rejected). Rust: unit test of `Identity::pop_answer`
 (`wire.rs`).

@@ -1,6 +1,6 @@
 // Proof of possession, client side: answering a relay's challenge from PUT .../nodes/{nid}/challenge
 // so registration succeeds against a relay with -require-pop (every real deployment: oneqrelay.py's
-// own default is already true in practice, and server-go's z/x/y all run with it on). Mirrors
+// own default is already true in practice, and the relay's z/x/y all run with it on). Mirrors
 // oneqpop.py's Prover.fresh()/answer from the holder's side — the relay-side math (pop.go) already
 // exists in this repo but only as the relay's half plus Python-only interop test vectors; this is the
 // first time a Go *node* actually answers a challenge instead of just verifying one.
@@ -51,7 +51,7 @@ func popProof(r, nid, nonce []byte, exp int64) []byte {
 	return mac.Sum(nil)
 }
 
-// popChallenge is the body of a relay's POST .../nodes/{nid}/challenge response (server-go's
+// popChallenge is the body of a relay's POST .../nodes/{nid}/challenge response (the relay's
 // pop.go's popChallenge, and oneqpop.py's make_challenge, same field names on the wire).
 type popChallenge struct {
 	E     string `json:"e"`

@@ -1,7 +1,7 @@
 package main
 
-// Version of oneqnode-go, independent of both the main project release and server-go's relay
-// (version.go at server-go/ root) — bump whenever this directory's behavior changes.
+// Version of oneqnode, independent of both the main project release and the relay's relay
+// (version.go at relay/ root) — bump whenever this directory's behavior changes.
 //
 // Current capabilities: relay-mode mesh with session renewal/keepalive/re-discovery, handshake
 // fragmentation, NAT classification plus an opportunistic direct path, and post-quantum TLS. The
@@ -16,4 +16,4 @@ package main
 // possession of this node's own key (pop.go's answerChallenge, already used for the authenticated
 // registration PoP); this is best-effort and never blocks login. Flags: -device-name (default:
 // hostname/-name), -serial, -exit-capable, -routable-net (repeatable).
-const Version = "0.4.0"
+const Version = "0.5.0"

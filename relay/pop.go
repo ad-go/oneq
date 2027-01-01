@@ -2,7 +2,7 @@
 // see server/oneqpop.py's module docstring for the protocol and threat model). The relay never
 // holds the node's private key, so this only needs ML-KEM768 encapsulation (against the node's
 // public key) and X25519 key agreement, both one-sided from the server's ephemeral key — no
-// decapsulation, which is why this doesn't need to share code with server-go/node's crypto.go (a
+// decapsulation, which is why this doesn't need to share code with relay/node's crypto.go (a
 // separate main package anyway, and the node side — answer()/Prover — isn't ported here at all:
 // ported entirely for test vectors in pop_test.go, not for a Go node to call against a Python relay
 // or vice versa — that round trip is proven there against the real Python module).

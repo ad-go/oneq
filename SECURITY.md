@@ -15,8 +15,8 @@ There is no bug bounty and no guaranteed response time.
 
 ## Scope
 
-In scope: the wire protocol `tunmesh-pq/v2` (`client/core/src/wire.rs`, `server-go/node/crypto.go`/`mesh.go`), the registry and relay (`oneqrelay`: `server-go/store.go`,
-`auth.go`, `admin.go`, `totp.go`), the nodes (`oneqnode`: `server-go/node/`, the Rust client), the packaging scripts and the browser extension.
+In scope: the wire protocol `tunmesh-pq/v2` (`client/core/src/wire.rs`, `relay/node/crypto.go`/`mesh.go`), the registry and relay (`oneqrelay`: `relay/store.go`,
+`auth.go`, `admin.go`, `totp.go`), the nodes (`oneqnode`: `relay/node/`, the Rust client), the packaging scripts and the browser extension.
 
 Limits that are documented are not vulnerabilities by themselves: see "Model de încredere și limite cunoscute" in `ARCHITECTURE.md`.
 

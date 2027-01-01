@@ -1,4 +1,4 @@
-//! A real node against a real relay (server-go): a login to /admin confirmed on the node. Start a relay with
+//! A real node against a real relay (relay): a login to /admin confirmed on the node. Start a relay with
 //! `-admin-approvers oneq/alice -seed-user oneq/alice/<password>/member` and give ONEQ_TEST_RELAY, ONEQ_TEST_PASSWORD.
 use std::sync::Arc;
 use std::time::Duration;

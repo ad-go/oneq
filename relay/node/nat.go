@@ -1,5 +1,5 @@
 // NAT discovery: the client side of server/oneqnat.py's STUN classification (RFC 5389 Binding +
-// RFC 5780 CHANGE-REQUEST), against a oneqrelay's STUN service (server-go/stun.go or the real
+// RFC 5780 CHANGE-REQUEST), against a oneqrelay's STUN service (relay/stun.go or the real
 // oneqnat.StunServer — the wire format is identical either way). This is the STUN *client* only —
 // a standalone measurement (wired to -natcheck in main.go, mirroring the project's existing
 // natcheck tool in client/core and oneqnode.py's nat_check CLI), not yet integrated into the mesh's

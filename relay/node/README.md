@@ -1,18 +1,18 @@
-# oneqnode-go
+# oneqnode
 
-Nodul oneq pentru servere și gateway-uri: protocolul `tunmesh-pq/v2` (X25519 + ML-KEM-768, ChaCha20-Poly1305) pe o interfață TAP. Instalarea pachetului Debian: [docs/manual.md](../../docs/manual.md#5-nodul-linux-oneqnode-go).
+Nodul oneq pentru servere și gateway-uri: protocolul `tunmesh-pq/v2` (X25519 + ML-KEM-768, ChaCha20-Poly1305) pe o interfață TAP. Instalarea pachetului Debian: [docs/manual.md](../../docs/manual.md#5-nodul-linux-oneqnode).
 
 ## Moduri
 
 **Prin releu** (rețeaua normală): nodul se autentifică, primește adresa și membrii comunității și vorbește cu toți.
 
-    sudo ./oneqnode-go -relay-url "https://r1.example.org https://r2.example.org" -community casa -user ana -password-file parola.txt
+    sudo ./oneqnode -relay-url "https://r1.example.org https://r2.example.org" -community casa -user ana -password-file parola.txt
 
 **Direct**, două noduri fără releu:
 
-    ./oneqnode-go -key-file a.key -genkey-only      # la fel pentru b; dă fiecăruia fișierul .pub al celuilalt
-    sudo ./oneqnode-go -key-file a.key -listen :51820 -tun-ip 10.77.0.1/24 -peer-pub-file b.key.pub
-    sudo ./oneqnode-go -key-file b.key -listen :51821 -tun-ip 10.77.0.2/24 -peer-pub-file a.key.pub -peer HOST_A:51820 -initiate
+    ./oneqnode -key-file a.key -genkey-only      # la fel pentru b; dă fiecăruia fișierul .pub al celuilalt
+    sudo ./oneqnode -key-file a.key -listen :51820 -tun-ip 10.77.0.1/24 -peer-pub-file b.key.pub
+    sudo ./oneqnode -key-file b.key -listen :51821 -tun-ip 10.77.0.2/24 -peer-pub-file a.key.pub -peer HOST_A:51820 -initiate
 
 ## Opțiuni
 
@@ -28,7 +28,7 @@ Nodul oneq pentru servere și gateway-uri: protocolul `tunmesh-pq/v2` (X25519 + 
 | `-egress`, `-egress-port`, `-egress-probe-url` | exit node cu mai multe ieșiri, la alegerea membrilor |
 | `-natcheck HOST:PORT` | arată tipul de NAT și iese |
 
-Lista completă: `oneqnode-go -help`.
+Lista completă: `oneqnode -help`.
 
 ## Cum funcționează
 
@@ -44,7 +44,7 @@ Lista completă: `oneqnode-go -help`.
 
 ## Construire și test
 
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o oneqnode-go .
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o oneqnode .
     go test ./...
 
 Un `ping` spre o adresă configurată pe aceeași mașină nu trece prin tunel: testează între două mașini sau două network namespaces. Versiunea este în `version.go`.
