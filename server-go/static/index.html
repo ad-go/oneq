@@ -12,7 +12,8 @@
 <nav class="navbar brandbar">
   <div class="container-xl">
     <span class="navbar-brand text-white fw-semibold"><i class="bi bi-broadcast-pin me-2"></i>oneq relay admin</span>
-    <div id="navActions" class="d-none d-flex gap-2">
+    <div id="navActions" class="d-none d-flex gap-2 align-items-center">
+      <span id="whoami" class="small text-white-50 me-2"></span>
       <button id="refreshBtn" class="btn btn-sm btn-light"><i class="bi bi-arrow-clockwise me-1"></i>Refresh</button>
       <button id="logoutBtn" class="btn btn-sm btn-outline-light"><i class="bi bi-box-arrow-right me-1"></i>Log out</button>
     </div>
@@ -22,13 +23,15 @@
 <main class="container-xl py-4">
   <section id="login" class="login card shadow border-0 mx-auto">
     <div class="card-body p-4">
-      <div class="text-center mb-3"><span class="bubble bg-grad-violet"><i class="bi bi-shield-lock-fill"></i></span></div>
+      <div class="text-center mb-3"><span class="bubble"><i class="bi bi-shield-lock-fill"></i></span></div>
       <div id="approvalBox" class="d-none">
         <button id="approvalBtn" class="btn btn-primary w-100"><i class="bi bi-phone-vibrate me-2"></i>Log in with a oneq client</button>
         <div id="approvalState" class="alert alert-info mt-2 d-none"></div>
       </div>
       <form id="passwordBox" class="d-none mt-3">
         <div id="step1">
+          <div class="input-group mb-2"><span class="input-group-text"><i class="bi bi-diagram-3"></i></span>
+            <input id="community" class="form-control" placeholder="community (empty: relay administrator)" autocomplete="organization"></div>
           <div class="input-group mb-2"><span class="input-group-text"><i class="bi bi-person"></i></span>
             <input id="user" class="form-control" placeholder="user name" autocomplete="username"></div>
           <div class="input-group mb-2"><span class="input-group-text"><i class="bi bi-key"></i></span>
@@ -54,11 +57,11 @@
   <section id="overview" class="d-none">
     <div id="stats" class="row g-3 mb-4"></div>
     <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
-      <h2 class="h5 mb-0"><i class="bi bi-diagram-3-fill text-primary me-2"></i>Communities</h2>
+      <h2 class="h5 mb-0"><i class="bi bi-diagram-3 text-secondary me-2"></i>Communities</h2>
       <div class="d-flex flex-wrap gap-2">
         <button id="collapseBtn" class="btn btn-outline-secondary"><i class="bi bi-arrows-collapse me-1"></i>Collapse / expand all</button>
-        <button id="newUserBtn" class="btn btn-primary"><i class="bi bi-person-plus-fill me-1"></i>New user</button>
-        <button id="newCommBtn" class="btn btn-success"><i class="bi bi-plus-circle-fill me-1"></i>New community</button>
+        <button id="newUserBtn" class="btn btn-primary write"><i class="bi bi-person-plus-fill me-1"></i>New user</button>
+        <button id="newCommBtn" class="btn btn-outline-primary global-only"><i class="bi bi-plus-circle-fill me-1"></i>New community</button>
       </div>
     </div>
     <div id="comms"></div>

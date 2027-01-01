@@ -49,6 +49,7 @@ var replTables = []replTable{
 	{"routes", []string{"comm", "cidr", "via"}, []string{"by", "prio"}},
 	{"reservations", []string{"comm", "name"}, []string{"owner", "ip"}},
 	{"relay_grants", []string{"comm", "id"}, []string{"by", "max_kbps", "exp"}},
+	{"admin_totp", []string{"comm", "user"}, []string{"secret", "enrolled"}},
 }
 
 const (

@@ -333,7 +333,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		approv.proxies = parseProxies(*trustedProxy)
 	}
 	if adminPasswordResolved != "" || approv != nil {
-		acfg := &adminConfig{user: adminUser, password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret}
+		acfg := &adminConfig{user: adminUser, password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret, store: store}
 		if *adminTotpFile != "" {
 			// beside the database: the one directory a sandboxed service is sure to be able to write
 			acfg.enrollFile = enrollMarker(filepath.Dir(*dbPath))
@@ -342,11 +342,10 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.Handle("GET /admin/static/", handleAdminStatic())
 		mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/admin/", http.StatusFound) })
 		mux.HandleFunc("GET /admin/api/methods", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, map[string]bool{"password": adminPasswordResolved != "", "approval": approv != nil})
+			// community accounts always log in with a password
+			writeJSON(w, map[string]bool{"password": true, "approval": approv != nil})
 		})
-		if adminPasswordResolved != "" {
-			mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
-		}
+		mux.HandleFunc("POST /admin/api/login", rateLimited(rl, handleAdminLogin(acfg, guard)))
 		if approv != nil {
 			mux.HandleFunc("POST /admin/api/approval", rateLimited(rl, approv.handleRequest(guard)))
 			mux.HandleFunc("POST /admin/api/approval/status", approv.handleStatus(secret))
@@ -361,25 +360,28 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 				protected = append(protected, comm, account)
 			}
 		}
-		mux.HandleFunc("GET /admin/api/overview", requireAdmin(acfg, handleAdminOverview(store, reg)))
-		mux.HandleFunc("GET /admin/api/c/{comm}", requireAdmin(acfg, handleAdminComm(store, reg, protected...)))
+		// community accounts reach their own community through these (admin_scope.go)
+		scoped := func(h http.HandlerFunc) http.HandlerFunc { return requireScoped(acfg, protected, h) }
+		mux.HandleFunc("GET /admin/api/overview", scoped(handleAdminOverview(store, reg)))
+		mux.HandleFunc("GET /admin/api/c/{comm}", scoped(handleAdminComm(store, reg, protected...)))
 		mux.HandleFunc("POST /admin/api/communities", requireAdmin(acfg, handleAdminCommAdd(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommEdit(store)))
 		mux.HandleFunc("DELETE /admin/api/c/{comm}", requireAdmin(acfg, handleAdminCommDel(store, protected...)))
-		mux.HandleFunc("POST /admin/api/c/{comm}/users", requireAdmin(acfg, handleAdminUserAdd(store)))
-		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserEdit(store, protected...)))
-		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", requireAdmin(acfg, handleAdminUserDel(store, protected...)))
-		mux.HandleFunc("POST /admin/api/c/{comm}/nodes", requireAdmin(acfg, handleAdminAddNode(store, fpm)))
-		mux.HandleFunc("DELETE /admin/api/c/{comm}/reservations/{name}", requireAdmin(acfg, handleAdminDeleteReservation(store)))
-		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminDeleteNode(store)))
-		mux.HandleFunc("PUT /admin/api/c/{comm}/nodes/{nid}", requireAdmin(acfg, handleAdminEditNode(store)))
-		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/export", requireAdmin(acfg, handleAdminExportNode(store, fpm)))
-		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/approve", requireAdmin(acfg, handleAdminApprovePending(store)))
-		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/push-config", requireAdmin(acfg, handleAdminPushConfig(store, hub)))
-		mux.HandleFunc("PUT /admin/api/c/{comm}/routes/{net}", requireAdmin(acfg, asAdminClaims(handlePutRoute(store))))
-		mux.HandleFunc("DELETE /admin/api/c/{comm}/routes/{net}", requireAdmin(acfg, asAdminClaims(handleDelRoute(store))))
-		mux.HandleFunc("PUT /admin/api/c/{comm}/exit-node/{nid}", requireAdmin(acfg, asAdminClaims(handlePutExitNode(store))))
-		mux.HandleFunc("DELETE /admin/api/c/{comm}/exit-node/{nid}", requireAdmin(acfg, asAdminClaims(handleDelExitNode(store))))
+		mux.HandleFunc("POST /admin/api/c/{comm}/users", scoped(handleAdminUserAdd(store)))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", scoped(handleAdminUserEdit(store, protected...)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}", scoped(handleAdminUserDel(store, protected...)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/users/{user}/totp", scoped(handleAdminTOTPReset(store)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/nodes", scoped(handleAdminAddNode(store, fpm)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/reservations/{name}", scoped(handleAdminDeleteReservation(store)))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/nodes/{nid}", scoped(handleAdminDeleteNode(store)))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/nodes/{nid}", scoped(handleAdminEditNode(store)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/export", scoped(handleAdminExportNode(store, fpm)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/approve", scoped(handleAdminApprovePending(store)))
+		mux.HandleFunc("POST /admin/api/c/{comm}/nodes/{nid}/push-config", scoped(handleAdminPushConfig(store, hub)))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/routes/{net}", scoped(asAdminClaims(handlePutRoute(store))))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/routes/{net}", scoped(asAdminClaims(handleDelRoute(store))))
+		mux.HandleFunc("PUT /admin/api/c/{comm}/exit-node/{nid}", scoped(asAdminClaims(handlePutExitNode(store))))
+		mux.HandleFunc("DELETE /admin/api/c/{comm}/exit-node/{nid}", scoped(asAdminClaims(handleDelExitNode(store))))
 		if fpm != nil {
 			mux.HandleFunc("POST /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerAdd(fpm)))
 			mux.HandleFunc("DELETE /admin/api/federation/peers", requireAdmin(acfg, handleAdminPeerDel(fpm)))

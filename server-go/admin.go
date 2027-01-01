@@ -82,6 +82,7 @@ type adminConfig struct {
 	secret     []byte
 	// where the first accepted code is recorded; empty = the secret is never shown (given by -admin-totp-secret)
 	enrollFile string
+	store      *Store // community accounts
 }
 
 // directAccess reports a login made straight to a private address of this host (mesh or LAN), not
@@ -126,24 +127,27 @@ func secretFingerprint(secret string) string {
 
 // enrollment is what the second login step shows until the first accepted code: the secret as a QR code
 // and as text. Only someone who already gave the right name and password gets it.
-func (cfg *adminConfig) enrollment(host string) (map[string]any, error) {
-	uri := totpOtpauthURI(cfg.totpSecret, cfg.user+"@"+host, "oneq relay")
-	code, err := qr.Encode(uri, qr.M)
+func enrollment(secret, account, host string) (map[string]any, error) {
+	code, err := qr.Encode(totpOtpauthURI(secret, account+"@"+host, "oneq relay"), qr.M)
 	if err != nil {
 		return nil, err
 	}
 	code.Scale = 5
-	return map[string]any{"qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG()), "secret": cfg.totpSecret}, nil
+	return map[string]any{"qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG()), "secret": secret}, nil
 }
 
 // handleAdminLogin is asked twice when a code is needed: with name and password, answered by
 // {"totp_required": true} (plus the enrollment, the first time), then again with the code. Nothing is kept
-// between the two.
+// between the two. With a community in the body it is a community account (admin_scope.go).
 func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
-		var body struct{ Username, Password, Totp string }
+		var body struct{ Community, Username, Password, Totp string }
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if body.Community != "" {
+			communityLogin(cfg, guard, w, req, body.Community, body.Username, body.Password, body.Totp)
 			return
 		}
 		ip := clientIP(req)
@@ -154,7 +158,7 @@ func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 		}
 		userOK := subtle.ConstantTimeCompare([]byte(body.Username), []byte(cfg.user))
 		passOK := subtle.ConstantTimeCompare([]byte(body.Password), []byte(cfg.password))
-		if userOK&passOK != 1 {
+		if cfg.password == "" || userOK&passOK != 1 {
 			guard.failure(key)
 			http.Error(w, "invalid credentials", http.StatusUnauthorized)
 			return
@@ -166,7 +170,7 @@ func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 				out := map[string]any{}
 				if !cfg.enrolled() {
 					var err error
-					if out, err = cfg.enrollment(req.Host); err != nil {
+					if out, err = enrollment(cfg.totpSecret, cfg.user, req.Host); err != nil {
 						http.Error(w, "cannot make the QR code", http.StatusInternalServerError)
 						return
 					}
@@ -223,6 +227,9 @@ func handleAdminOverview(store *Store, reg *registry) http.HandlerFunc {
 		}
 		comms := []map[string]any{}
 		for _, c := range commList {
+			if scope := scopeFrom(req); scope.Comm != "" && scope.Comm != c.Name {
+				continue
+			}
 			nodeMap, err := store.ListNodes(c.Name)
 			if err != nil {
 				http.Error(w, "storage error", http.StatusInternalServerError)
@@ -842,11 +849,16 @@ func handleAdminComm(store *Store, reg *registry, protected ...string) http.Hand
 			http.Error(w, "storage error", http.StatusInternalServerError)
 			return
 		}
+		enrolled, err := store.enrolledUsers(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
 		usersOut := make([]map[string]any, 0, len(users))
 		for _, u := range users {
 			usersOut = append(usersOut, map[string]any{
 				"user": u.User, "role": u.Role, "disabled": u.Disabled, "max_nodes": u.MaxNodes, "nodes": u.NumNodes,
-				"protected": slices.Contains(protected, comm+"/"+u.User),
+				"protected": slices.Contains(protected, comm+"/"+u.User), "totp": enrolled[u.User],
 			})
 		}
 		nodes, err := store.ListNodes(comm)

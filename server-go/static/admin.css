@@ -1,32 +1,28 @@
-body { background: linear-gradient(160deg, #f3f0ff 0%, #eef8ff 55%, #f0fff6 100%) fixed; min-height: 100vh; }
-.brandbar { background: linear-gradient(90deg, #6d28d9, #2563eb 55%, #0d9488); }
-.login { max-width: 24rem; }
-.bubble { display: inline-flex; align-items: center; justify-content: center; width: 3.2rem; height: 3.2rem; border-radius: 50%; color: #fff; font-size: 1.5rem; }
-.bg-grad-violet { background: linear-gradient(135deg, #7c3aed, #db2777); }
-.bg-grad-blue { background: linear-gradient(135deg, #2563eb, #06b6d4); }
-.bg-grad-green { background: linear-gradient(135deg, #16a34a, #84cc16); }
-.bg-grad-orange { background: linear-gradient(135deg, #ea580c, #facc15); }
-.stat { border: 0; border-radius: 1rem; color: #fff; }
-.stat .num { font-size: 1.8rem; font-weight: 700; line-height: 1; }
-.stat i { font-size: 2rem; opacity: .85; }
-.comm { border: 0; border-radius: 1rem; overflow: hidden; }
-.comm > .card-header { background: #fff; border-bottom: 3px solid var(--accent); }
-.accent-0 { --accent: #7c3aed; } .accent-1 { --accent: #2563eb; } .accent-2 { --accent: #0d9488; }
-.accent-3 { --accent: #ea580c; } .accent-4 { --accent: #db2777; } .accent-5 { --accent: #16a34a; }
-.comm-icon { background: var(--accent); width: 2.6rem; height: 2.6rem; font-size: 1.2rem; }
-.comm .nav-link { color: #475569; }
-.comm .nav-link.active { color: var(--accent); font-weight: 600; }
+body { background: #f6f7f9; color: #1f2937; min-height: 100vh; font-size: .925rem; }
+.brandbar { background: #111827; border-bottom: 3px solid #2563eb; }
+.login { max-width: 25rem; margin-top: 3rem; border-radius: .75rem; }
+.bubble { display: inline-flex; align-items: center; justify-content: center; width: 3.2rem; height: 3.2rem; border-radius: .75rem; background: #eff6ff; color: #1d4ed8; font-size: 1.5rem; }
+.card { border-color: #e5e7eb; box-shadow: 0 1px 2px rgba(16, 24, 40, .06); }
+.stat { border-radius: .75rem; }
+.stat .num { font-size: 1.5rem; font-weight: 600; line-height: 1.1; }
+.stat-icon { display: inline-flex; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem; border-radius: .6rem; font-size: 1.25rem; }
+.comm { border-radius: .75rem; overflow: hidden; }
+.comm > .card-header { background: #fff; }
+.comm-icon { display: inline-flex; align-items: center; justify-content: center; width: 2.4rem; height: 2.4rem; border-radius: .5rem; background: #eff6ff; color: #1d4ed8; font-size: 1.15rem; }
+.comm .nav-link { color: #6b7280; }
+.comm .nav-link.active { color: #1d4ed8; font-weight: 600; }
 td, th { vertical-align: middle; }
-th { font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: #64748b; }
-.mono { font-family: var(--bs-font-monospace); font-size: .85rem; }
+th { font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: #6b7280; }
+.mono { font-family: var(--bs-font-monospace); font-size: .82rem; }
 .fold-title { cursor: pointer; }
 .actions { white-space: nowrap; text-align: right; }
 .actions .btn { margin-left: .25rem; }
+body.scoped .global-only, body.readonly .write, body.readonly .actions { display: none !important; }
 
-dialog { border: 0; border-radius: 1rem; padding: 0; width: min(34rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); box-shadow: 0 1rem 3rem rgba(0, 0, 0, .3); }
-dialog::backdrop { background: rgba(30, 27, 75, .55); }
-.dlg-head { display: flex; justify-content: space-between; align-items: center; padding: .9rem 1rem; background: linear-gradient(90deg, #ede9fe, #e0f2fe); }
+dialog { border: 0; border-radius: .75rem; padding: 0; width: min(34rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); box-shadow: 0 1rem 3rem rgba(17, 24, 39, .3); }
+dialog::backdrop { background: rgba(17, 24, 39, .5); }
+.dlg-head { display: flex; justify-content: space-between; align-items: center; padding: .9rem 1rem; border-bottom: 1px solid #e5e7eb; }
 .dlg-body { padding: 1rem; }
 .dlg-foot { display: flex; justify-content: flex-end; gap: .5rem; padding: .75rem 1rem 1rem; }
 #toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; display: flex; flex-direction: column; gap: .5rem; }
-#toasts .alert { margin: 0; box-shadow: 0 .5rem 1rem rgba(0, 0, 0, .15); }
+#toasts .alert { margin: 0; box-shadow: 0 .5rem 1rem rgba(17, 24, 39, .15); }

@@ -71,6 +71,10 @@ continuing to register correctly under these new checks (see `node/README.md`).
   `admin-totp.enrolled` beside the database; delete that file to be offered it again): until then the password alone reveals the
   secret, so do the first login right after installing. A missing `-admin-totp-file` is created with a new
   secret. Direct private-address access still needs no code.
+- A community account logs in by also giving its community: it sees that community only; role `admin` manages
+  its users, nodes and routes, role `user` can only look. It always needs its own TOTP code (QR code at the
+  first login, "Reset 2FA" offers a new one), replicated to federated relays. Communities and federation stay
+  with the relay administrator, as do the `-admin-approvers` accounts and their nodes.
   Node edit (name/owner/IP/MAC, `AdminUpdateNode`), exit-node toggling, routed-network management
   (CIDR via a node) and user accounts (add/edit role-maxnodes-password-disabled/delete)
   *are* in the page: each node row has "edit"/"download"/"delete", edit opens a

@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS nodes (
 	routable_nets TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (comm, id)
 );
+CREATE TABLE IF NOT EXISTS admin_totp (
+	comm TEXT NOT NULL,
+	user TEXT NOT NULL,
+	secret TEXT NOT NULL,
+	enrolled INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (comm, user)
+);
 CREATE TABLE IF NOT EXISTS reservations (
 	comm TEXT NOT NULL,
 	name TEXT NOT NULL,
@@ -307,7 +314,7 @@ func (s *Store) DeleteCommunity(name string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"users", "nodes", "routes", "reservations", "relay_grants"} {
+	for _, t := range []string{"users", "nodes", "routes", "reservations", "relay_grants", "admin_totp"} {
 		if _, err := tx.Exec("DELETE FROM "+t+" WHERE comm = ?", name); err != nil {
 			return err
 		}
@@ -417,6 +424,9 @@ func (s *Store) SetDisabled(comm, user string, disabled bool) error {
 
 func (s *Store) DeleteUser(comm, user string) error {
 	if _, err := s.db.Exec("DELETE FROM reservations WHERE comm = ? AND owner = ?", comm, user); err != nil {
+		return err
+	}
+	if err := s.resetUserTOTP(comm, user); err != nil {
 		return err
 	}
 	_, err := s.db.Exec("DELETE FROM users WHERE comm = ? AND user = ?", comm, user)

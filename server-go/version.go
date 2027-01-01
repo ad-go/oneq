@@ -57,4 +57,5 @@ package main
 // the first accepted code.
 // 0.12.0: collapsible communities, user management; approver accounts cannot be disabled or deleted.
 // 0.13.1: the enrollment is recorded beside the database (the TOTP directory is read-only under systemd).
-const Version = "0.13.1"
+// 0.14.0: community accounts log in to /admin (own community only, own TOTP).
+const Version = "0.14.0"

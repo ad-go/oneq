@@ -2,6 +2,8 @@
 // Every value that comes from the relay (names, serials, routes...) is put in the page with textContent or
 // as a text node: nodes report some of them before any login, so none of it may be parsed as HTML.
 let token = null;
+let me = {}; // a community account: {community, user, role}; empty for the relay administrator
+const canWrite = () => !me.community || me.role === 'admin';
 const openTabs = {}; // community -> tab shown
 let communities = []; // what the page shows now
 // which communities are folded, remembered by this browser
@@ -23,11 +25,11 @@ function h(tag, attrs, ...children) {
   return el;
 }
 const icon = name => h('i', {class: 'bi bi-' + name, 'aria-hidden': 'true'});
-const badge = (color, ico, text) => h('span', {class: 'badge rounded-pill text-bg-' + color + ' me-1'}, ico ? icon(ico) : null, ico ? ' ' : null, String(text));
+const badge = (color, ico, text) => h('span', {class: `badge fw-medium border bg-${color}-subtle text-${color}-emphasis border-${color}-subtle me-1`}, ico ? icon(ico) : null, ico ? ' ' : null, String(text));
 const iconBtn = (color, ico, label, fn, disabled) =>
   h('button', {type: 'button', class: 'btn btn-sm btn-outline-' + color, title: label, 'aria-label': label, disabled, on: {click: fn}}, icon(ico));
 const button = (color, ico, label, fn) =>
-  h('button', {type: 'button', class: 'btn btn-' + color, on: {click: fn}}, icon(ico), ' ' + label);
+  h('button', {type: 'button', class: 'btn write btn-' + color, on: {click: fn}}, icon(ico), ' ' + label);
 
 function toast(text, color) {
   const t = h('div', {class: 'alert alert-' + (color || 'success')}, icon(color === 'danger' ? 'x-octagon-fill' : 'check-circle-fill'), ' ' + text);
@@ -258,15 +260,20 @@ function usersTable(c) {
   const rows = [...c.users].sort((a, b) => a.user.localeCompare(b.user)).map(u => {
     const owned = c.nodes.filter(n => n.owner === u.user);
     const why = u.protected ? 'This account approves admin logins: it cannot be ' : null;
+    const locked = !!(u.protected && me.community); // only the relay administrator touches it
     return h('tr', {class: u.disabled ? 'table-secondary' : null},
       h('td', {class: 'fw-semibold'}, icon('person-circle'), ' ' + u.user, u.protected ? h('span', {class: 'ms-2'}, badge('warning', 'shield-check', 'login approver')) : null),
       h('td', {}, u.role === 'admin' ? badge('danger', 'star-fill', 'admin') : badge('secondary', 'person', 'user')),
       h('td', {}, badge('info', 'pc-display', u.nodes + ' / ' + u.max_nodes),
         h('div', {class: 'small text-secondary'}, owned.map(n => n.name || n.id.slice(0, 8)).join(', '))),
-      h('td', {}, u.disabled ? badge('dark', 'slash-circle', 'disabled') : badge('success', 'check-lg', 'active')),
+      h('td', {}, u.disabled ? badge('secondary', 'slash-circle', 'disabled') : badge('success', 'check-lg', 'active'),
+        u.totp ? badge('primary', 'shield-lock', '2FA') : null),
       h('td', {class: 'actions'},
-        iconBtn('primary', 'pencil', 'Edit', () => userForm(c, u)),
-        iconBtn('secondary', 'key', 'Reset password', () => passwordForm(c, u)),
+        iconBtn('primary', 'pencil', 'Edit', () => userForm(c, u), locked),
+        iconBtn('secondary', 'key', 'Reset password', () => passwordForm(c, u), locked),
+        iconBtn('secondary', 'shield-x', 'Reset 2FA: a new QR code at the next login', () => confirmDelete('Reset 2FA',
+          `Forget the authenticator of ${u.user}? A new QR code is shown at the next login.`,
+          () => api('DELETE', cpath(c.name, '/users/' + enc(u.user) + '/totp'))), locked || !u.totp),
         u.disabled
           ? iconBtn('success', 'play-fill', 'Enable', () => setDisabled(c, u, false))
           : iconBtn('warning', 'pause-fill', why ? why + 'disabled' : 'Disable', () => setDisabled(c, u, true), u.protected),
@@ -299,17 +306,18 @@ function passwordForm(c, u) {
 // c: the community, or null to let the dialog ask for it; u: the user being edited, or null for a new one
 function userForm(c, u) {
   if (!c && !communities.length) return toast('Create a community first', 'danger');
-  const comm = c ? null : select(communities.map(x => x.name), communities[0].name);
+  const comm = select(communities.map(x => x.name), c ? c.name : communities[0].name);
+  comm.disabled = !!c;
   const name = text(u ? u.user : '', {disabled: !!u, maxlength: 64}), pw = password(), role = select(['user', 'admin'], u ? u.role : 'user');
   const max = number(u ? u.max_nodes : 5, 0, 10000), off = check('Disabled', u && u.disabled);
   off.box.disabled = !!(u && u.protected);
-  openDialog(u ? 'Edit user ' + u.user : c ? 'New user in ' + c.name : 'New user', u ? 'person-gear' : 'person-plus-fill', [
-    comm ? field('Community', comm) : null,
+  openDialog(u ? 'Edit user ' + u.user : 'New user', u ? 'person-gear' : 'person-plus-fill', [
+    field('Community', comm, u ? null : 'The user can log in here only to this community.'),
     field('User name', name, u ? null : 'letters, digits and _ . @ -'),
     u ? null : field('Password (min 8)', pw), field('Role', role), field('Maximum nodes', max),
     u ? off.row : null,
   ], [], {label: u ? 'Save' : 'Create', run: async () => {
-    const target = c ? c.name : comm.value;
+    const target = comm.value;
     const body = {role: role.value, max_nodes: Number(max.value)};
     if (u) {
       body.disabled = off.box.checked;
@@ -361,7 +369,7 @@ function table(heads, rows, empty) {
 }
 
 // ------------------------------------------------------------------ page
-function communityCard(c, i) {
+function communityCard(c) {
   const tabs = [
     ['nodes', 'pc-display', 'Nodes', c.nodes.filter(n => !n.pending).length, nodesTable],
     ['users', 'people-fill', 'Users', c.users.length, usersTable],
@@ -377,7 +385,7 @@ function communityCard(c, i) {
   };
   for (const [key, ico, label, count] of tabs) nav.append(h('li', {class: 'nav-item'},
     h('button', {type: 'button', class: 'nav-link', 'data-tab': key, on: {click: () => show(key)}}, icon(ico), ' ' + label + ' ',
-      badge(key === 'pending' && count ? 'warning' : 'light', null, count))));
+      badge(key === 'pending' && count ? 'warning' : 'secondary', null, count))));
   const toggle = h('button', {type: 'button', class: 'btn btn-sm btn-light fold-btn', on: {click: () => fold(!folded.has(c.name))}});
   const fold = closed => {
     if (closed) folded.add(c.name); else folded.delete(c.name);
@@ -388,30 +396,32 @@ function communityCard(c, i) {
     toggle.setAttribute('aria-expanded', String(!closed));
     toggle.setAttribute('aria-label', (closed ? 'Expand ' : 'Collapse ') + c.name);
   };
-  const card = h('div', {class: 'card comm shadow-sm mb-4 accent-' + (i % 6)},
+  const card = h('div', {class: 'card comm mb-3'},
     h('div', {class: 'card-header'},
       h('div', {class: 'd-flex flex-wrap align-items-center gap-3'},
         toggle,
-        h('span', {class: 'bubble comm-icon'}, icon('diagram-3-fill')),
+        h('span', {class: 'comm-icon'}, icon('diagram-3')),
         h('div', {class: 'me-auto'}, h('h3', {class: 'h5 mb-1 fold-title', on: {click: () => fold(!folded.has(c.name))}}, c.name),
-          badge('primary', 'hdd-network', c.subnet), badge('info', 'arrows-expand', 'MTU ' + c.mtu), badge('secondary', 'people', 'max ' + c.max_nodes),
+          badge('secondary', 'hdd-network', c.subnet), badge('secondary', 'arrows-expand', 'MTU ' + c.mtu), badge('secondary', 'people', 'max ' + c.max_nodes),
           badge('success', 'wifi', c.nodes.filter(n => n.online).length + ' online'),
-          badge('dark', 'people-fill', c.users.length + ' users'), badge('dark', 'pc-display', c.nodes.filter(n => !n.pending).length + ' nodes'),
+          badge('secondary', 'people', c.users.length + ' users'), badge('secondary', 'pc-display', c.nodes.filter(n => !n.pending).length + ' nodes'),
           c.nodes.some(n => n.pending) ? badge('warning', 'bell-fill', c.nodes.filter(n => n.pending).length + ' pending') : null),
         h('div', {},
-          iconBtn('success', 'person-plus-fill', 'New user', () => userForm(c, null)), ' ',
+          h('span', {class: 'write'}, iconBtn('primary', 'person-plus', 'New user', () => userForm(c, null)), ' '),
+          h('span', {class: 'global-only'},
           iconBtn('primary', 'pencil', 'Edit community', () => communityForm(c)), ' ',
-          iconBtn('danger', 'trash3', c.protected ? 'This relay needs this community: it cannot be deleted' : 'Delete community', () => deleteCommunity(c), c.protected))),
+          iconBtn('danger', 'trash3', c.protected ? 'This relay needs this community: it cannot be deleted' : 'Delete community', () => deleteCommunity(c), c.protected)))),
       nav),
     body);
   show(openTabs[c.name] || 'nodes');
   fold(folded.has(c.name));
   return card;
 }
-function stat(grad, ico, num, label) {
-  return h('div', {class: 'col-6 col-lg-3'}, h('div', {class: 'card stat shadow-sm bg-grad-' + grad},
-    h('div', {class: 'card-body d-flex justify-content-between align-items-center'},
-      h('div', {}, h('div', {class: 'num'}, String(num)), h('div', {}, label)), icon(ico))));
+function stat(color, ico, num, label) {
+  return h('div', {class: 'col-6 col-lg-3'}, h('div', {class: 'card stat'},
+    h('div', {class: 'card-body d-flex align-items-center gap-3'},
+      h('span', {class: `stat-icon bg-${color}-subtle text-${color}-emphasis`}, icon(ico)),
+      h('div', {}, h('div', {class: 'num'}, String(num)), h('div', {class: 'text-secondary small'}, label)))));
 }
 async function loadCommunity(name) {
   const c = await (await api('GET', cpath(name))).json();
@@ -426,17 +436,21 @@ async function refresh(keepDialog) {
   comms.sort((a, b) => a.name.localeCompare(b.name));
   const nodes = comms.flatMap(c => c.nodes);
   $('stats').replaceChildren(
-    stat('violet', 'diagram-3-fill', comms.length, 'communities'),
-    stat('blue', 'pc-display', nodes.filter(n => !n.pending).length, 'nodes'),
-    stat('green', 'wifi', nodes.filter(n => n.online).length, 'online here'),
-    stat('orange', 'people-fill', comms.reduce((sum, c) => sum + c.users.length, 0), 'users'));
+    stat('primary', 'diagram-3', comms.length, 'communities'),
+    stat('info', 'pc-display', nodes.filter(n => !n.pending).length, 'nodes'),
+    stat('success', 'wifi', nodes.filter(n => n.online).length, 'online here'),
+    stat('warning', 'people', comms.reduce((sum, c) => sum + c.users.length, 0), 'users'));
   communities = comms;
   $('comms').replaceChildren(...comms.map(communityCard));
 }
 
 // ------------------------------------------------------------------ login
-function loggedIn(t) {
-  token = t;
+function loggedIn(d) {
+  token = d.token;
+  me = d.community ? {community: d.community, user: d.user, role: d.role} : {};
+  document.body.classList.toggle('scoped', !!me.community);
+  document.body.classList.toggle('readonly', !canWrite());
+  $('whoami').textContent = me.community ? `${me.user} · ${me.community} · ${me.role === 'admin' ? 'community admin' : 'read only'}` : 'relay administrator';
   $('login').classList.add('d-none');
   $('overview').classList.remove('d-none');
   $('navActions').classList.remove('d-none');
@@ -451,7 +465,7 @@ function loginStep(second, enroll) {
   if (enroll && enroll.qr) $('qr').src = enroll.qr; else $('qr').removeAttribute('src');
   $('totpKey').textContent = enroll && enroll.secret || '';
   $('totp').value = '';
-  (second ? $('totp') : $('user')).focus();
+  (second ? $('totp') : $('community')).focus();
 }
 $('backBtn').addEventListener('click', () => { $('loginErr').textContent = ''; $('pw').value = ''; loginStep(false); });
 $('passwordBox').addEventListener('submit', async ev => {
@@ -459,13 +473,13 @@ $('passwordBox').addEventListener('submit', async ev => {
   $('loginErr').textContent = '';
   if (secondStep && !$('totp').value.trim()) { $('loginErr').textContent = 'Type the 6-digit code.'; return; }
   const r = await fetch('/admin/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({username: $('user').value.trim(), password: $('pw').value, totp: secondStep ? $('totp').value.trim() : ''})});
+    body: JSON.stringify({community: $('community').value.trim(), username: $('user').value.trim(), password: $('pw').value, totp: secondStep ? $('totp').value.trim() : ''})});
   if (!r.ok) { $('loginErr').textContent = await r.text(); return; }
   const d = await r.json();
   if (d.totp_required) return loginStep(true, d);
   $('pw').value = '';
   loginStep(false);
-  loggedIn(d.token);
+  loggedIn(d);
 });
 $('approvalBtn').addEventListener('click', async () => {
   const state = $('approvalState'), btn = $('approvalBtn'), err = $('loginErr');
@@ -484,7 +498,7 @@ $('approvalBtn').addEventListener('click', async () => {
       body: JSON.stringify({id: q.id, secret: q.secret})});
     if (!s.ok) continue;
     const d = await s.json();
-    if (d.state === 'approved') { loggedIn(d.token); return; }
+    if (d.state === 'approved') { loggedIn({token: d.token}); return; }
     if (d.state !== 'pending') { result = d.state; break; }
   }
   btn.disabled = false;
