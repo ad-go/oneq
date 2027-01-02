@@ -204,6 +204,7 @@ final class SettingsVC: NSViewController {
             titleLbl.centerYAnchor.constraint(equalTo: header.centerYAnchor),
         ])
         let sep = NSBox(); sep.boxType = .separator; sep.translatesAutoresizingMaskIntoConstraints = false
+        sep.heightAnchor.constraint(equalToConstant: 1).isActive = true // without it the line takes the whole page
 
         // scroll view — documentView is FlippedView so layout flows top→bottom
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
@@ -236,6 +237,9 @@ final class SettingsVC: NSViewController {
     }
 
     @objc func goBack() { onBack?() }
+
+    /// The page opens at "Connection", not wherever the first layout left it.
+    func scrollToTop() { view.layoutSubtreeIfNeeded(); content?.scroll(.zero) }
 
     func fillForm() {
         // the page has two shapes (only the import, or everything but it): rebuild when that changes
@@ -490,6 +494,7 @@ final class SettingsVC: NSViewController {
 
         func divider() {
             let box = NSBox(); box.boxType = .separator
+            box.translatesAutoresizingMaskIntoConstraints = false; box.heightAnchor.constraint(equalToConstant: 1).isActive = true
             addV(box, spacing: 16)
         }
 
@@ -629,6 +634,7 @@ final class RootVC: NSViewController {
         settVC.fillForm()
         swap(to: settVC)
         view.window?.title = "oneq \(oneqVersion)"
+        DispatchQueue.main.async { self.settVC.scrollToTop() }
     }
     private func swap(to child: NSViewController) {
         for c in children { c.view.removeFromSuperview(); c.removeFromParent() }
@@ -696,6 +702,7 @@ final class MainVC: NSViewController {
             gearBtn.widthAnchor.constraint(equalToConstant: 26), gearBtn.heightAnchor.constraint(equalToConstant: 26),
         ])
         let sep = NSBox(); sep.boxType = .separator; sep.translatesAutoresizingMaskIntoConstraints = false
+        sep.heightAnchor.constraint(equalToConstant: 1).isActive = true // without it the line takes the whole page
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true; scrollView.autohidesScrollers = true; scrollView.drawsBackground = false
         docView.translatesAutoresizingMaskIntoConstraints = false
