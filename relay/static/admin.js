@@ -243,7 +243,7 @@ async function editNode(comm, id) {
     if (!Object.keys(body).length) { pushResult.textContent = 'Fill in at least one field.'; return; }
     try {
       const d = await (await api('POST', cpath(comm, '/nodes/' + id + '/push-config'), body)).json();
-      pushResult.textContent = d.sent ? 'Sent to the node.' : 'Not sent: the node has no live control connection.';
+      pushResult.textContent = d.sent ? 'Sent to the node.' : 'Not sent: only a oneqnode connected to this relay takes a pushed config. The oneq client (Windows, macOS, Android) does not.';
     } catch (e) { dialogError(e); }
   };
 

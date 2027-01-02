@@ -2,15 +2,18 @@ import Cocoa
 
 // Version shown in the window titles. Single source for this app; keep equal to the crate version
 // (client/core/Cargo.toml) and the Flutter pubspec, which are the project's canonical version numbers.
-let oneqVersion = "0.0.17"
+let oneqVersion = "0.0.18"
 
 // MARK: - FlippedView (top→bottom layout in scroll views)
 class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 // MARK: - API
 final class OneqAPI {
-    var base: URL?
-    init() {
+    private static var backend: Process?
+    private static var startedAt = Date.distantPast
+
+    /// Read on each use: the port and the token change every time `oneqclient ui` starts.
+    var base: URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let candidates = [
             home.appendingPathComponent(".config/oneq/ui.url"),
@@ -19,25 +22,39 @@ final class OneqAPI {
         ]
         for f in candidates {
             if let s = try? String(contentsOf: f, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-               !s.isEmpty, let u = URL(string: s) { base = u; break }
+               !s.isEmpty, let u = URL(string: s) { return u }
         }
+        return nil
+    }
+
+    /// Nothing answers at that address: start the local server this window talks to.
+    static func startBackend() {
+        if backend?.isRunning == true || Date().timeIntervalSince(startedAt) < 10 { return }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let paths = ["\(home)/Library/Application Support/oneq/bin/oneqclient",
+                     "/Library/Application Support/oneq/bin/oneqclient", "/usr/local/bin/oneqclient"]
+        guard let exe = paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
+        startedAt = Date()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe); p.arguments = ["ui", "--no-open"]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        if (try? p.run()) != nil { backend = p }
+    }
+
+    private func answer(_ d: Data?, _ cb: @escaping ([String:Any]?)->Void) {
+        let j = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] }
+        DispatchQueue.main.async { if j == nil { OneqAPI.startBackend() }; cb(j) }
     }
     func get(_ path: String, _ cb: @escaping ([String:Any]?)->Void) {
-        guard let b = base, let u = URL(string: path, relativeTo: b) else { cb(nil); return }
-        URLSession.shared.dataTask(with: u) { d,_,_ in
-            let j = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] }
-            DispatchQueue.main.async { cb(j) }
-        }.resume()
+        guard let b = base, let u = URL(string: path, relativeTo: b) else { answer(nil, cb); return }
+        URLSession.shared.dataTask(with: u) { d,_,_ in self.answer(d, cb) }.resume()
     }
     func post(_ path: String, _ body: [String:Any], _ cb: @escaping ([String:Any]?)->Void) {
         guard let b = base, let u = URL(string: path, relativeTo: b),
-              let data = try? JSONSerialization.data(withJSONObject: body) else { cb(nil); return }
+              let data = try? JSONSerialization.data(withJSONObject: body) else { answer(nil, cb); return }
         var req = URLRequest(url: u); req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = data
-        URLSession.shared.dataTask(with: req) { d,_,_ in
-            let j = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] }
-            DispatchQueue.main.async { cb(j) }
-        }.resume()
+        URLSession.shared.dataTask(with: req) { d,_,_ in self.answer(d, cb) }.resume()
     }
 }
 
@@ -244,7 +261,7 @@ final class SettingsVC: NSViewController {
         [forceRelayChk, acceptRoutesChk, startHiddenChk, autoStartChk].forEach { $0.isEnabled = !locked }
         saveBtn.isEnabled = !locked
         importFileBtn.isEnabled = !locked
-        rebuildExitNodePopup()
+        rebuildExitNodePopup(reset: true)
     }
 
     func readForm() {
@@ -262,21 +279,22 @@ final class SettingsVC: NSViewController {
         if let sel = exitNodePop.selectedItem?.representedObject as? String { state.settings.exitNode = sel }
     }
 
-    func rebuildExitNodePopup() {
-        exitNodePop.removeAllItems()
-        let noneItem = NSMenuItem(title: "None — direct internet", action: nil, keyEquivalent: "")
-        noneItem.representedObject = "" as AnyObject
-        exitNodePop.menu?.addItem(noneItem)
+    func rebuildExitNodePopup(reset: Bool = false) {
+        var items: [(value: String, title: String)] = [("", "None — direct internet")]
         for p in state.peers where p["exit_node"] as? Bool == true {
             let nm = p["name"] as? String ?? ""; let pub = p["public_ip"] as? String ?? ""
-            let title = pub.isEmpty ? nm : "\(nm)  (\(pub))"
-            let it = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            it.representedObject = nm as AnyObject
-            exitNodePop.menu?.addItem(it)
+            items.append((nm, pub.isEmpty ? nm : "\(nm)  (\(pub))"))
         }
-        // select current
-        for it in exitNodePop.itemArray where (it.representedObject as? String) == state.settings.exitNode {
-            exitNodePop.select(it); break
+        let saved = state.settings.exitNode
+        let want = reset ? saved : (exitNodePop.selectedItem?.representedObject as? String ?? saved)
+        for v in [saved, want] where !items.contains(where: { $0.value == v }) { items.append((v, "\(v)  (not seen now)")) }
+        if !reset && exitNodePop.itemArray.map({ $0.title }) == items.map({ $0.title }) { return }
+        exitNodePop.removeAllItems()
+        for i in items {
+            let it = NSMenuItem(title: i.title, action: nil, keyEquivalent: "")
+            it.representedObject = i.value
+            exitNodePop.menu?.addItem(it)
+            if i.value == want { exitNodePop.select(it) }
         }
     }
 
@@ -290,7 +308,8 @@ final class SettingsVC: NSViewController {
         readForm()
         let j = state.settings.toJSON()
         api.post("api/settings", j) { [weak self] resp in
-            if let err = resp?["error"] as? String { self?.say(err, error: true) }
+            guard let r = resp else { self?.say("Not saved: oneqclient did not answer. Try again.", error: true); return }
+            if let err = r["error"] as? String { self?.say(err, error: true) }
             else { self?.onChanged?(); self?.onBack?() } // back to the main page
         }
     }
@@ -418,7 +437,8 @@ final class SettingsVC: NSViewController {
         api.post("api/service", ["action": action]) { [weak self] resp in
             guard let self = self else { return }
             self.svcStartBtn.isEnabled = true; self.svcStopBtn.isEnabled = true; self.svcUninstallBtn.isEnabled = true
-            if let err = resp?["error"] as? String { self.say(err, error: true) }
+            if resp == nil { self.say("Service: oneqclient did not answer. Try again.", error: true) }
+            else if let err = resp?["error"] as? String { self.say(err, error: true) }
             else { self.say("Service: \(action) done."); self.refreshService(); self.onChanged?() }
         }
     }
@@ -585,9 +605,17 @@ final class RootVC: NSViewController {
         settVC.onBack         = { [weak self] in self?.showMain() }
         settVC.onChanged      = { [weak self] in self?.mainVC.fetchStatus() }
         showMain()
-        // first start: nothing set up, go straight to the import
+        firstStatus(triesLeft: 5)
+    }
+
+    /// First start with nothing set up goes straight to the import; the local server may still be starting.
+    private func firstStatus(triesLeft: Int) {
         api.get("api/status") { [weak self] j in
-            guard let self = self, let j = j else { return }
+            guard let self = self else { return }
+            guard let j = j else {
+                if triesLeft > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.firstStatus(triesLeft: triesLeft - 1) } }
+                return
+            }
             if let fa = j["settings"] as? [String:Any] { self.state.settings = OSettings.fromJSON(fa) }
             if !self.state.settings.configured { self.showSettings() }
         }
@@ -1190,10 +1218,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     private var pendingLink: String? // a oneq:// link that arrived before the window
     func applicationDidFinishLaunching(_ n: Notification) {
-        guard OneqAPI().base != nil else {
-            let a = NSAlert(); a.messageText = "oneq not running"
-            a.informativeText = "Start oneqclient first, then reopen."; a.runModal(); NSApp.terminate(nil); return
-        }
+        if OneqAPI().base == nil { OneqAPI.startBackend() } // later failures start it too
         let root = RootVC()
         window = NSWindow(contentViewController: root); window.title = "oneq \(oneqVersion)"
         window.setContentSize(NSSize(width: 480, height: 700)); window.minSize = NSSize(width: 380, height: 500)
