@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
@@ -264,6 +265,16 @@ class _HomePageState extends State<HomePage> {
     setState(() {});
   }
 
+  /// The window goes away once nothing else waits for an answer: to the tray, or on Android to the app before it.
+  Future<void> _answerLogin(String key, bool approve) async {
+    if (!await controller.decideAdminLogin(key, approve) || controller.approvals.isNotEmpty) return;
+    if (isDesktop) {
+      await windowManager.hide();
+    } else {
+      await SystemNavigator.pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = c.snap;
@@ -290,7 +301,7 @@ class _HomePageState extends State<HomePage> {
       ]),
       body: SafeArea(
         child: ListView(padding: const EdgeInsets.all(16), children: [
-          for (final a in c.approvals) AdminLoginCard(approval: a, onDecide: (ok) => c.decideAdminLogin(a.key, ok)),
+          for (final a in c.approvals) AdminLoginCard(approval: a, onDecide: (ok) => _answerLogin(a.key, ok)),
           UpdateBanner(c: c),
           if (!c.active) ...[
             if (!configured)

@@ -2,7 +2,7 @@ import Cocoa
 
 // Version shown in the window titles. Single source for this app; keep equal to the crate version
 // (client/core/Cargo.toml) and the Flutter pubspec, which are the project's canonical version numbers.
-let oneqVersion = "0.0.11"
+let oneqVersion = "0.0.12"
 
 // MARK: - FlippedView (top→bottom layout in scroll views)
 class FlippedView: NSView { override var isFlipped: Bool { true } }
@@ -973,11 +973,15 @@ final class MainVC: NSViewController {
     @objc func refuseLogin(_ sender: NSButton) { decide(sender, false) }
     private func decide(_ sender: NSButton, _ approve: Bool) {
         let key = sender.identifier?.rawValue ?? ""
+        // the window closes once nothing else waits for an answer
+        let last = bodyStack.arrangedSubviews.filter { $0.identifier?.rawValue == "approval" }.count <= 1
         state.answered.insert(key)
         api.post("api/approval", ["key": key, "approve": approve]) { [weak self] resp in
             if resp?["ok"] == nil {
                 self?.state.answered.remove(key)
                 self?.showError("Admin login: \(resp?["error"] as? String ?? "oneqclient is not running")")
+            } else if last {
+                self?.view.window?.close()
             }
             self?.fetchStatus()
         }

@@ -418,7 +418,8 @@ class OneqController extends ChangeNotifier {
 
   List<Approval> get approvals => active ? (snap?.approvals.where((a) => !_answered.contains(a.key)).toList() ?? const []) : const [];
 
-  Future<void> decideAdminLogin(String key, bool approve) async {
+  /// True when the answer was handed over; on failure the request stays on screen with the error.
+  Future<bool> decideAdminLogin(String key, bool approve) async {
     _answered.add(key);
     notifyListeners();
     try {
@@ -427,10 +428,12 @@ class OneqController extends ChangeNotifier {
       } else {
         await DesktopService.adminDecide(key, approve);
       }
+      return true;
     } catch (e) {
       _answered.remove(key);
       error = 'Admin login: $e';
       notifyListeners();
+      return false;
     }
   }
 
