@@ -19,12 +19,9 @@ os.makedirs(OUT, exist_ok=True)
 import subprocess
 import sys
 
-old = os.path.join(OUT, "oneq-windows-x64.zip")
-if os.path.exists(old):
-    os.remove(old)                                  # replaced by the two installers
 r = subprocess.run([sys.executable, os.path.join(HERE, "windows", "build-msi.py"), "--out", OUT])
 if r.returncode != 0:
-    raise SystemExit("the Windows installers were not built (see above; WiX 5 is needed: dotnet tool install --global wix --version 5.0.2)")
+    raise SystemExit("the Windows installer was not built (see above; WiX 5 is needed: dotnet tool install --global wix --version 5.0.2)")
 
 ext = os.path.join(HERE, "browser", "extension")
 pack = os.path.join(HERE, "browser", "pack")
@@ -76,6 +73,3 @@ for arch, tag in (("arm64", "arm64"), ("x86_64", "x64")):
             with open(src, "rb") as f:
                 t.addfile(ti, f)
     print(out, os.path.getsize(out) // 1048576, "MB")
-    old = os.path.join(OUT, f"oneq-macos-{tag}.tar.gz")
-    if os.path.exists(old):
-        os.remove(old)

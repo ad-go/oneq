@@ -1,11 +1,6 @@
-// STUN (RFC 5389 Binding + RFC 5780 CHANGE-REQUEST "change port"), wire-compatible with
-// server/oneqnat.py's StunServer — same magic cookie, same XOR-MAPPED-ADDRESS encoding, same
-// three-socket (main/alt/change) + change-port reply behavior, so an oneq node's existing NAT
-// classification logic (three transactions: to port, to alt_port, to port with CHANGE-REQUEST)
-// works unchanged against this server. See stun_test.go for a cross-language wire check.
-// Scope: the server side only (answering Binding Requests) — not the relay's own probe() (an
-// oneqrelay acting as STUN client toward a node) or client-side classification (that lives in the
-// oneq node, unaffected by which language the relay is written in).
+// STUN server (RFC 5389 Binding + RFC 5780 CHANGE-REQUEST "change port"): XOR-MAPPED-ADDRESS,
+// three sockets (main/alt/change), so a node can classify its NAT with three transactions (to port,
+// to alt port, to port with CHANGE-REQUEST — see node/nat.go).
 package main
 
 import (
@@ -84,9 +79,8 @@ func stunParse(data []byte) (mtype uint16, txid []byte, attrs map[uint16][]byte,
 	return mtype, txid, attrs, true
 }
 
-// xorAddress mirrors oneqnat.xor_address: family 1 (IPv4) encoding, port/address XORed with the
-// magic cookie (IPv6 is in the original too, via the 128-bit cookie+txid mask; omitted here since
-// the oneq mesh's STUN use is IPv4 UDP — the format extends the same way if ever needed).
+// xorAddress: family 1 (IPv4) encoding, port/address XORed with the magic cookie. IPv6 is not
+// implemented: the mesh's STUN use is IPv4 UDP.
 func xorAddress(ip net.IP, port int) []byte {
 	v4 := ip.To4()
 	out := make([]byte, 8)
@@ -118,7 +112,7 @@ func stunBindingResponse(txid []byte, ip net.IP, port int) []byte {
 	return stunBuild(stunBindingSuccess, txid, []stunAttr{{attrXorMapped, xorAddress(ip, port)}})
 }
 
-// stunServer: three UDP sockets (main, alt, change), same behavior as oneqnat.StunServer.on_datagram.
+// stunServer: three UDP sockets (main, alt, change).
 type stunServer struct {
 	main, alt, change *net.UDPConn
 	rate              *httpRateLimiter // reused as a generic per-source-IP bucket limiter

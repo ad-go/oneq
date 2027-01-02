@@ -1,8 +1,8 @@
 //! Encryption of the secrets a client keeps on disk (account password, node key), bound to the machine or the app:
 //! Windows DPAPI (user scope, machine scope for the service directory), Android a key wrapped by the Keystore,
 //! macOS/Linux AES-256-GCM with a key derived from the hardware/machine id (a copied or backed-up file is useless
-//! elsewhere; it does not protect against someone with access to this machine). Files written before this existed
-//! are plain text: they are still read, and re-written sealed by [`read`].
+//! elsewhere; it does not protect against someone with access to this machine). A plain-text file is also accepted, and
+//! [`read`] re-writes it sealed.
 
 use std::path::Path;
 

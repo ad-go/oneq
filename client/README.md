@@ -47,7 +47,7 @@ când nu se poate direct, trece prin releu. Detalii: [NAT.md](../NAT.md).
 
 ## Actualizări
 
-Clientul verifică periodic ultima versiune publicată pe GitHub și o anunță; nu instalează nimic singur. `--no-update-check` sau bifa din setări o oprește.
+Clientul verifică periodic ultima versiune publicată pe git.1q.ro și o anunță; nu instalează nimic singur. `--no-update-check` sau bifa din setări o oprește.
 
 ## Secrete pe disc
 

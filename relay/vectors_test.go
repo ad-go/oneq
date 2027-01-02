@@ -7,9 +7,8 @@ import (
 	"time"
 )
 
-// Prints a token + password hash for a known secret, to be verified against the REAL
-// meshdb.py (not a reimplementation) in a separate step. Not a real test — just emits vectors.
-func TestPrintCrossLangVectors(t *testing.T) {
+// Prints a token and a password hash for a fixed secret. Emits vectors, asserts nothing else.
+func TestPrintAuthVectors(t *testing.T) {
 	secret, _ := hex.DecodeString("00112233445566778899aabbccddeeff00112233445566778899aabbccddee")
 	now := time.Unix(1794000000, 0)
 	tok := makeToken(secret, "oneq", "alice", "admin", 0, now)

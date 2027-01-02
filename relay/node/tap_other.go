@@ -1,10 +1,8 @@
 //go:build !linux && !windows && !darwin
 
-// Genuinely unimplemented here (freebsd, openbsd, ...): no TAP (as on Linux) and no TUN-shim backend
-// wired up (tap_tunshim.go only covers windows/darwin, matching what wireguard-go's tun package and
-// this project's real client actually target). Failing clearly beats silently running the old
-// L3/TUN code, which registers and handshakes fine but can never actually exchange DATA with a real
-// (TAP-based) peer — see node/README.md's L2-vs-L3 section.
+// Unimplemented here (freebsd, openbsd, ...): no TAP as on Linux, and no TUN-shim backend
+// (tap_tunshim.go covers windows/darwin). A TUN-only (L3) node would register and handshake but
+// could never exchange DATA with TAP-based peers, so this fails clearly instead.
 package main
 
 import (

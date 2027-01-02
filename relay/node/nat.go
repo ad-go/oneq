@@ -1,10 +1,6 @@
-// NAT discovery: the client side of server/oneqnat.py's STUN classification (RFC 5389 Binding +
-// RFC 5780 CHANGE-REQUEST), against a oneqrelay's STUN service (relay/stun.go or the real
-// oneqnat.StunServer — the wire format is identical either way). This is the STUN *client* only —
-// a standalone measurement (wired to -natcheck in main.go, mirroring the project's existing
-// natcheck tool in client/core and oneqnode.py's nat_check CLI), not yet integrated into the mesh's
-// connection setup (no candidate gathering, no hole punching, no PUT .../nodes sending a measured
-// `nat` field automatically) — see README.md's gap list for that next step.
+// NAT discovery: the STUN client (RFC 5389 Binding + RFC 5780 CHANGE-REQUEST) against a relay's
+// STUN service (relay/stun.go). Used by -natcheck and by relay mode, which reports the result so
+// other members can try a direct path (mesh.go). No candidate gathering or hole punching.
 package main
 
 import (
@@ -118,7 +114,7 @@ func unxorAddress(v []byte) (net.IP, int, bool) {
 func bindingRequest(change uint32) ([]byte, []byte) {
 	txid := make([]byte, 12)
 	if _, err := cryptorand.Read(txid); err != nil {
-		panic(err) // crypto/rand failing is not something this prototype tries to recover from
+		panic(err) // crypto/rand failing is not recoverable
 	}
 	var attrs []stunAttr
 	if change != 0 {
@@ -141,7 +137,7 @@ func mappedOf(mtype uint16, attrs map[uint16][]byte) (net.IP, int, bool) {
 	return unxorAddress(v)
 }
 
-// natAddr is the (ip, port) pair oneqnat.py passes around as a plain tuple.
+// natAddr is an (ip, port) pair.
 type natAddr struct {
 	IP   string
 	Port int
@@ -149,7 +145,7 @@ type natAddr struct {
 
 func (a natAddr) String() string { return fmt.Sprintf("%s:%d", a.IP, a.Port) }
 
-// --- NatProber: client side on the node's own UDP socket (oneqnat.NatProber). ---
+// --- NatProber: client side on the node's own UDP socket. ---
 
 type pendingTx struct {
 	ch       chan natAddr
@@ -194,7 +190,7 @@ func (p *NatProber) Feed(data []byte, from *net.UDPAddr) bool {
 
 // Transact sends a Binding request to dst (retrying up to p.tries times, p.timeout apart) and
 // returns the mapped address of the answer, from whatever source it actually came from, or nil
-// after every retry times out — mirrors oneqnat.NatProber.transact.
+// after every retry times out.
 func (p *NatProber) Transact(dst *net.UDPAddr, change uint32) *natAddr {
 	req, txid := bindingRequest(change)
 	ent := &pendingTx{ch: make(chan natAddr, 1), serverIP: dst.IP.String()}
@@ -224,7 +220,7 @@ func (p *NatProber) transact(dst natAddr, change uint32) *natAddr {
 	return p.Transact(&net.UDPAddr{IP: net.ParseIP(dst.IP), Port: dst.Port}, change)
 }
 
-// --- classification: mirrors oneqnat.classify/NatInfo. ---
+// --- classification ---
 
 type NatInfo struct {
 	Type      string // one of: open, cone, port-restricted, symmetric, blocked, unknown
@@ -235,7 +231,7 @@ type NatInfo struct {
 	CGNAT     bool
 }
 
-// PublicEndpoint mirrors oneqnat.NatInfo.public_endpoint: the address other nodes can try, or ""
+// PublicEndpoint: the address other nodes can try, or ""
 // for a symmetric NAT (the port changes with the destination, so a learned mapping is useless) or
 // anything else not known to be reusable.
 func (i NatInfo) PublicEndpoint() string {
@@ -250,9 +246,8 @@ func (i NatInfo) PublicEndpoint() string {
 	}
 }
 
-// ClassifyNAT mirrors oneqnat.classify: three STUN transactions (to main, to alt, to main with
-// CHANGE-REQUEST) tell apart open/cone/port-restricted/symmetric, same decision tree as the real
-// Python node, verified in nat_test.go against the real oneqnat.classify.
+// ClassifyNAT uses three STUN transactions (to main, to alt, to main with CHANGE-REQUEST) to tell
+// apart open/cone/port-restricted/symmetric.
 func ClassifyNAT(prober *NatProber, main, alt natAddr, local *natAddr, third *natAddr) NatInfo {
 	m1 := prober.transact(main, 0)
 	if m1 == nil {
@@ -299,7 +294,7 @@ func ClassifyNAT(prober *NatProber, main, alt natAddr, local *natAddr, third *na
 
 const maxDelta = 64
 
-// PredictDelta mirrors oneqnat.predict_delta.
+// PredictDelta: the port step of a symmetric NAT, or nil if there is no pattern.
 func PredictDelta(ports []int) *int {
 	if len(ports) < 3 {
 		return nil
@@ -339,7 +334,7 @@ func PredictDelta(ports []int) *int {
 	return nil
 }
 
-// PredictedPorts mirrors oneqnat.predicted_ports.
+// PredictedPorts: the ports a symmetric NAT is likely to use next.
 func PredictedPorts(basePort, delta int, count int) []int {
 	var out []int
 	for k := 1; k <= count; k++ {
@@ -351,10 +346,10 @@ func PredictedPorts(basePort, delta int, count int) []int {
 	return out
 }
 
-// cgnatNet mirrors oneqnat.CGNAT_NET: RFC 6598 shared address space.
+// cgnatNet: RFC 6598 shared address space.
 var cgnatNet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
-// DoubleNAT mirrors oneqnat.double_nat.
+// DoubleNAT: whether there is a second NAT (e.g. CGNAT) in front of this one.
 func DoubleNAT(mappedIP, routerIP string) bool {
 	m := net.ParseIP(mappedIP)
 	r := net.ParseIP(routerIP)
@@ -364,7 +359,7 @@ func DoubleNAT(mappedIP, routerIP string) bool {
 	return r != nil && !r.IsUnspecified() && !r.Equal(m)
 }
 
-// CanPunch mirrors oneqnat.can_punch.
+// CanPunch: whether two NATs of these kinds can reach each other by hole punching.
 func CanPunch(a, b string, aPred, bPred, aCGNAT, bCGNAT bool) bool {
 	hard := func(t string) bool { return t == "symmetric" }
 	tough := func(t string) bool { return t == "symmetric" || t == "port-restricted" }
@@ -449,9 +444,8 @@ func classifyOwnNAT(conn *net.UDPConn, relayHost string, stun *relayStunInfo) (N
 	return info, nil
 }
 
-// runNatCheck mirrors oneqnode.py's nat_check CLI / the Rust client's natcheck example: measure
-// the NAT in front of this machine against a relay's STUN service, print the result, and exit —
-// no identity, no community, nothing joined.
+// runNatCheck is -natcheck: measure the NAT in front of this machine against a relay's STUN
+// service, print the result, and exit — no identity, no community, nothing joined.
 func runNatCheck(hostport string, altPort, changePortFlag int) {
 	host, portStr, err := net.SplitHostPort(hostport)
 	if err != nil {
@@ -480,8 +474,8 @@ func runNatCheck(hostport string, altPort, changePortFlag int) {
 	defer conn.Close()
 	boundPort := conn.LocalAddr().(*net.UDPAddr).Port
 
-	// learn the local IP that would be used to reach the server, the same trick oneqnode.py's
-	// nat_check uses: UDP "connect" never sends a packet, it just picks the outbound route/address.
+	// learn the local IP that would be used to reach the server: UDP "connect" never sends a
+	// packet, it just picks the outbound route/address.
 	probe, err := net.Dial("udp4", net.JoinHostPort(ip, "9"))
 	if err != nil {
 		log.Fatalf("determine local address: %v", err)

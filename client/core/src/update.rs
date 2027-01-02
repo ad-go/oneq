@@ -1,4 +1,4 @@
-//! Update check: asks GitHub whether a newer oneq release exists and, on request, downloads the installer for this platform
+//! Update check: asks git.1q.ro whether a newer oneq release exists and, on request, downloads the installer for this platform
 //! and verifies its SHA-256 against the release's `SHA256SUMS`. Nothing is ever installed or executed.
 //!
 //! Network policy (shared specification of all oneq components): HTTPS only (plain `http://127.0.0.1` only when the test override

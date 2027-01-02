@@ -1,16 +1,12 @@
-// relayclient: the HTTP side of talking to a oneq relay (or, in principle, the real
-// oneqrelay.py — the wire format matches) before the WebSocket data-plane connection in
-// transport.go takes over: login for a bearer token, register this node's key for an address, and
-// look up a peer's public key by node id.
+// relayclient: the HTTP side of talking to a oneq relay before the WebSocket data-plane connection
+// in transport.go takes over: login for a bearer token, register this node's key for an address,
+// and look up a peer's public key by node id.
 //
-// Fails over between several configured relay URLs, mirroring oneqnode.py's Control class: try
-// each in order for login; once logged in, every call (do) retries on a network error or a
-// 429/5xx by rotating to the next URL and trying again, up to len(urls)*2+2 attempts total, same
-// bound Python uses. A bare 401 (expired/invalid token) re-logs-in against the *same* relay first,
-// matching Python's "self.token = None; continue" before any rotation. This covers login/
-// registration failover end to end; a WebSocket drop after that point is left to the process
-// restarting (systemd's Restart=on-failure, already how the project's real services are deployed)
-// rather than an in-place mux hot-swap, to keep this bounded.
+// Fails over between several configured relay URLs: each is tried in order for login; once logged
+// in, every call (do) retries on a network error or a 429/5xx by rotating to the next URL, up to
+// len(urls)*2+2 attempts total. A bare 401 (expired/invalid token) re-logs-in against the same
+// relay first. A WebSocket drop after that point is left to the process restarting (systemd's
+// Restart=on-failure) rather than an in-place mux hot-swap.
 package main
 
 import (
@@ -113,7 +109,7 @@ func (c *relayClient) doOnce(method, path string, body any) (*http.Response, err
 	return c.client().Do(req)
 }
 
-// do mirrors oneqnode.py's Control._call: automatic re-login and failover to the next relay.
+// do performs one API call, with automatic re-login and failover to the next relay.
 func (c *relayClient) do(method, path string, body any) (*http.Response, error) {
 	maxAttempts := len(c.urls)*2 + 2
 	var lastErr error
@@ -152,7 +148,7 @@ func (c *relayClient) do(method, path string, body any) (*http.Response, error) 
 }
 
 // relayStunInfo is the "stun" field a PUT .../nodes response carries when the relay has a STUN
-// service enabled (oneqrelay.py's comm_info()) — this node's cue to run ClassifyNAT against it.
+// service enabled — this node's cue to run ClassifyNAT against it.
 type relayStunInfo struct {
 	Port       int `json:"port"`
 	AltPort    int `json:"alt_port"`
@@ -166,7 +162,7 @@ type registerResult struct {
 	Stun *relayStunInfo
 }
 
-// GetChallenge mirrors the client side of POST /v1/c/{comm}/nodes/{nid}/challenge (nodes.go's
+// GetChallenge is the client side of POST /v1/c/{comm}/nodes/{nid}/challenge (nodes.go's
 // handleChallenge): a proof-of-possession challenge only the holder of the private key behind pub
 // can answer (pop.go's answerChallenge).
 func (c *relayClient) GetChallenge(community, nodeIDHex string, pub []byte) (*popChallenge, error) {
@@ -188,7 +184,7 @@ func (c *relayClient) GetChallenge(community, nodeIDHex string, pub []byte) (*po
 	return &ch, nil
 }
 
-// RegisterNode mirrors the client side of PUT /v1/c/{comm}/nodes/{nid} (see nodes.go's
+// RegisterNode is the client side of PUT /v1/c/{comm}/nodes/{nid} (see nodes.go's
 // handlePutNode): the IP this relay allocated (or already had) for this node id, and the relay's
 // STUN service ports if it has one (so this node can measure its own NAT — see UpdateEndpoints).
 // pop is nil when no proof is being offered (a relay running without -require-pop accepts that).
@@ -218,7 +214,7 @@ func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name
 	return &registerResult{IP: d.IP, MAC: d.MAC, MTU: d.MTU, Stun: d.Stun}, nil
 }
 
-// UpdateEndpoints mirrors the same PUT .../nodes/{nid} call, this time reporting the NAT type and
+// UpdateEndpoints repeats the PUT .../nodes/{nid} call, reporting the NAT type and
 // candidate addresses ClassifyNAT measured — other members read these back via ListNodes to try a
 // direct path to this node (mesh.go's directAddr/sendData). Once a node's first registration carried
 // a proof, nodes.go's joinNode PoP-locks the record: every later update needs a fresh one too (pop
@@ -244,7 +240,7 @@ func (c *relayClient) UpdateEndpoints(community, nodeIDHex string, pub []byte, n
 	return nil
 }
 
-// LookupPeer mirrors the client side of GET /v1/c/{comm}/nodes (handleListNodes): finds the public
+// LookupPeer is the client side of GET /v1/c/{comm}/nodes (handleListNodes): finds the public
 // key of a specific member by node id, so the handshake in main.go can be built without the peer's
 // key having to be exchanged out of band (the file-based -peer-pub-file flow direct mode still uses).
 func (c *relayClient) LookupPeer(community, nodeIDHex string) (pub []byte, err error) {
@@ -268,10 +264,10 @@ type relayNode struct {
 	Endpoints []string `json:"endpoints"`
 }
 
-// ListNodes mirrors the client side of GET /v1/c/{comm}/nodes: every member the relay knows about
+// ListNodes is the client side of GET /v1/c/{comm}/nodes: every member the relay knows about
 // in this community, self included (callers filter that out — see main.go's filterPeers). The
-// response is {"nodes": [...], "routes": [...], "origin": ...} (oneqrelay.py's h_list_nodes shape;
-// routes/origin aren't needed yet by anything in this node, so they're decoded and discarded).
+// response is {"nodes": [...], "routes": [...], "origin": ...}; routes and origin are not used by
+// this node and are discarded.
 func (c *relayClient) ListNodes(community string) ([]relayNode, error) {
 	resp, err := c.do(http.MethodGet, "/v1/c/"+community+"/nodes", nil)
 	if err != nil {

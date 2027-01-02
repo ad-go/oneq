@@ -1,9 +1,5 @@
-// RFC 6238 TOTP (HMAC-SHA1, 6 digits, 30s), wire-compatible with server/oneqtotp.py — same secret
-// format (base32, no padding), same otpauth:// URI (any authenticator app enrolled against the
-// Python relay verifies here too, and vice versa; see totp_test.go for a cross-language check).
-// Scope: the hotp/totp/match primitives and the admin-login gate. NOT included: the TotpStore file
-// format (secret + hashed recovery codes + replay-protected last-step, persisted to disk) — this
-// prototype keeps one secret and one "last accepted step" per user in memory only.
+// RFC 6238 TOTP (HMAC-SHA1, 6 digits, 30s) for the /admin login: base32 secret without padding,
+// otpauth:// URI.
 package main
 
 import (
@@ -55,8 +51,8 @@ func totpKey(secretB32 string) []byte {
 	return key
 }
 
-// totpMatch mirrors oneqtotp.match: scans [step-window, step+window], every candidate compared
-// (no early exit, same timing-leak avoidance as the original), rejects steps <= last (replay).
+// totpMatch scans [step-window, step+window], comparing every candidate (no early exit, so timing
+// does not leak which one matched), and rejects steps <= last (replay).
 func totpMatch(secretB32, code string, now time.Time, last int64) int64 {
 	digits := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
@@ -77,11 +73,9 @@ func totpMatch(secretB32, code string, now time.Time, last int64) int64 {
 	return found
 }
 
-// pyQuote matches Python's urllib.parse.quote(s) default (safe="/"): percent-encodes everything
-// except unreserved characters (A-Za-z0-9_.-~) and '/'. Go's url.PathEscape leaves more characters
-// (notably ':') unescaped, which would make the otpauth:// URI differ byte-for-byte from the one
-// server/oneqadmin.py hands to an authenticator app.
-func pyQuote(s string) string {
+// percentEncode percent-encodes everything except unreserved characters (A-Za-z0-9_.-~) and '/'.
+// url.PathEscape would leave ':' and others unescaped in the otpauth:// label.
+func percentEncode(s string) string {
 	var b strings.Builder
 	for _, c := range []byte(s) {
 		switch {
@@ -97,5 +91,5 @@ func pyQuote(s string) string {
 
 func totpOtpauthURI(secretB32, account, issuer string) string {
 	return fmt.Sprintf("otpauth://totp/%s?secret=%s&issuer=%s&algorithm=SHA1&digits=%d&period=%d",
-		pyQuote(issuer+":"+account), secretB32, url.QueryEscape(issuer), totpDigits, totpPeriod)
+		percentEncode(issuer+":"+account), secretB32, url.QueryEscape(issuer), totpDigits, totpPeriod)
 }

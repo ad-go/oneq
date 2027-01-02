@@ -1,7 +1,7 @@
 //! NAT discovery, client side: STUN binding codec (RFC 5389, with the RFC 5780 CHANGE-REQUEST "change port" flag),
-//! the classification the nodes publish, and the hole-punching compatibility rules. Same logic and same constants as
-//! `oneqnat.py` (see its documentation for the reasoning, in particular why the filtering test goes last and comes from a
-//! third port).
+//! the classification the nodes publish, and the hole-punching compatibility rules. The filtering test goes last and comes
+//! from a third port the node never sends to: otherwise the NAT would let the answer through, and an extra unsolicited packet would
+//! move the next mapping.
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -20,7 +20,7 @@ const A_CHANGE_REQUEST: u16 = 0x0003;
 const A_XOR_MAPPED: u16 = 0x0020;
 pub const CHANGE_PORT: u32 = 0x02;
 
-/// Fixed timing of the synchronised punch rounds (identical in oneqnode.py: both implementations must agree).
+/// Fixed timing of the synchronised punch rounds (every node must use the same values).
 pub const PUNCH_PERIOD: f64 = 4.0;
 pub const PUNCH_CYCLE: i64 = 10;
 pub const PUNCH_ATTEMPTS: i64 = 3;

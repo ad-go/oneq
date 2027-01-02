@@ -1,5 +1,5 @@
-//! Application-level fragmentation of the handshake messages (<= 1200 bytes per datagram), same format and the
-//! same DoS limits as `oneqtunel.fragment` / `Reassembler`.
+//! Application-level fragmentation of the handshake messages (<= 1200 bytes per datagram), the format of
+//! `relay/node/fragment.go`, with DoS limits.
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};

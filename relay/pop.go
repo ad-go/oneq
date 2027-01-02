@@ -1,11 +1,8 @@
-// Proof of possession of a node key (server side only — challenge issuance and proof verification;
-// see server/oneqpop.py's module docstring for the protocol and threat model). The relay never
-// holds the node's private key, so this only needs ML-KEM768 encapsulation (against the node's
-// public key) and X25519 key agreement, both one-sided from the server's ephemeral key — no
-// decapsulation, which is why this doesn't need to share code with relay/node's crypto.go (a
-// separate main package anyway, and the node side — answer()/Prover — isn't ported here at all:
-// ported entirely for test vectors in pop_test.go, not for a Go node to call against a Python relay
-// or vice versa — that round trip is proven there against the real Python module).
+// Proof of possession of a node key, relay side: challenge issuance and proof verification
+// (protocol and threat model: ../POP.md). The relay never holds the node's private key, so this
+// only needs ML-KEM768 encapsulation (against the node's public key) and X25519 key agreement,
+// both one-sided from the server's ephemeral key — no decapsulation. The node side is
+// node/pop.go.
 package main
 
 import (
@@ -38,8 +35,8 @@ const (
 
 var popLabel = []byte("oneq-pop-v1")
 
-// popServerKey mirrors oneqpop.server_key: the key a relay derives its challenges from, from the
-// secret every relay of a federation shares (the same `secret` used for tokens/federation/admin).
+// popServerKey: the key a relay derives its challenges from, from the secret every relay of a
+// federation shares (the same `secret` used for tokens/federation/admin).
 func popServerKey(secret []byte) []byte {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte("oneq proof of possession server key"))
@@ -94,8 +91,8 @@ type popChallenge struct {
 	Enc   string `json:"enc"`
 }
 
-// MakeChallenge mirrors oneqpop.make_challenge: a challenge only the holder of the private key
-// behind `pub` can answer (that answering happens on the node, not ported here — see the header).
+// MakeChallenge: a challenge only the holder of the private key behind `pub` can answer (the
+// answering happens on the node, node/pop.go).
 func MakeChallenge(skey, pub []byte, now time.Time) (*popChallenge, error) {
 	if len(pub) != popPubLen {
 		return nil, errors.New("bad public key")
@@ -148,7 +145,7 @@ type popProofMsg struct {
 	Proof string `json:"proof"`
 }
 
-// VerifyPoP mirrors oneqpop.verify: is `pop` a valid, unexpired proof for node nidHex?
+// VerifyPoP: is `pop` a valid, unexpired proof for node nidHex?
 func VerifyPoP(skey []byte, nidHex string, pop *popProofMsg, now time.Time) bool {
 	if pop == nil || len(nidHex) != 32 {
 		return false

@@ -2,15 +2,13 @@
 
 // tap_tunshim.go: Windows and macOS offer no unprivileged, driver-free way to create a real L2/TAP
 // adapter — Windows needs a separately installed, signed third-party driver (tap-windows6 or
-// similar) and macOS needs a kernel extension (deprecated, SIP-gated). Neither is something this
-// project can bundle or build itself. So on these two OSes this node does exactly what the real
-// Rust client already does in production (client/core/src/l3.rs): open an ordinary IP-only TUN
-// device (Wintun on Windows, utun on macOS, both via wireguard-go's cross-platform tun package,
-// already a dependency) and wrap/unwrap Ethernet headers in software around it.
+// similar) and macOS needs a kernel extension (deprecated, SIP-gated). So on these two OSes this
+// node does what the Rust client does (client/core/src/l3.rs): open an IP-only TUN device (Wintun
+// on Windows, utun on macOS, both via wireguard-go's tun package) and wrap/unwrap Ethernet headers
+// in software around it.
 //
-// This keeps the tapDevice contract mesh.go/direct.go already use (Read returns a frame with a
-// 14-byte Ethernet header, Write accepts one) exactly as-is — those two files need no changes at
-// all for this to work, same as the Linux real-TAP and direct-mode paths.
+// This keeps the tapDevice contract of mesh.go/direct.go (Read returns a frame with a 14-byte
+// Ethernet header, Write accepts one), so they are the same as with a real TAP.
 //
 // The one real piece of protocol this shim has to do itself, that a real TAP device gets for free
 // from the kernel: answering ARP "who-has" requests for our own address. A real TAP-based peer's
@@ -138,10 +136,9 @@ func (t *tapDevice) frame(dstMAC [6]byte, ethertype uint16, payload []byte) []by
 }
 
 // macFor resolves the destination MAC for an outgoing IPv4 packet: broadcast/multicast get the
-// matching Ethernet address (mesh.go's pumpTunOut then floods them, same as a real switch); a known
-// mesh member gets its real MAC; anyone else is dropped (this shim, unlike l3.rs, does not yet
-// implement the "routed network through a gateway member" case — no gateway/route support exists
-// anywhere else in this Go node either, so that gap is not new here — see node/README.md).
+// matching Ethernet address (mesh.go's pumpTunOut then floods them, like a switch); a known mesh
+// member gets its real MAC; anyone else is dropped: routed networks through a gateway member are
+// not supported here — see README.md.
 func (t *tapDevice) macFor(dst net.IP) ([6]byte, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -156,8 +153,8 @@ func (t *tapDevice) macFor(dst net.IP) ([6]byte, bool) {
 }
 
 // ipToFrame wraps an IPv4 packet read from the local OS into the Ethernet frame mesh.go's
-// pumpTunOut expects, exactly mirroring l3.rs's ip_to_frame (minus the gateway/route case — see
-// macFor). Returns nil for anything else (non-IPv4, to ourselves, or to someone we don't know).
+// pumpTunOut expects, like l3.rs's ip_to_frame without the gateway/route case (see macFor).
+// Returns nil for anything else (non-IPv4, to ourselves, or to someone we don't know).
 func (t *tapDevice) ipToFrame(pkt []byte) []byte {
 	if len(pkt) < 20 || pkt[0]>>4 != 4 {
 		return nil
@@ -190,8 +187,8 @@ func (t *tapDevice) knownIP(ip net.IP) bool {
 	return ok
 }
 
-// frameIn unwraps an incoming Ethernet frame for local delivery, exactly mirroring l3.rs's
-// frame_in: an IPv4 frame addressed to us (or broadcast/multicast) is handed to the OS; an ARP
+// frameIn unwraps an incoming Ethernet frame for local delivery, like l3.rs's frame_in: an IPv4
+// frame addressed to us (or broadcast/multicast) is handed to the OS; an ARP
 // who-has for our own address gets a reply queued for the next Read() instead, so it goes back out
 // into the mesh through the normal routing path — there is no other way to answer it, since this
 // shim has no real NIC for the OS to answer ARP on by itself.

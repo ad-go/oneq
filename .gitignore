@@ -30,7 +30,6 @@ relay/*.db-wal
 relay/*.db-shm
 relay/master.key
 client/core/Cargo.toml.orig
-client/relay/dist/
 dist-packages/
 
 # --- secrets and operator state: never commit (a key that reached the history must be treated as compromised) ---
@@ -69,6 +68,8 @@ id_rsa*
 *.deb
 *.log
 client/dist-store/
+# store texts copied here by build/collect.sh (source: client/browser/store/)
+/build/browser/store-listing/
 
 client/windows/out/
 

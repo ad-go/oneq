@@ -1,6 +1,4 @@
-// Registry replication between federated relays (the counterpart of meshdb.py's Store.merge /
-// changes_since and oneqrelay.py's /fed/v1/sync; the wire format is NOT the Python one, so a Go and
-// a Python relay still do not replicate with each other).
+// Registry replication between federated relays (POST /fed/v1/sync).
 //
 // The tables of store.go stay as they are. SQLite triggers note every written key in repl_dirty;
 // stamp() turns those into versioned records in repl_rec (value as JSON, millisecond clock, origin,
@@ -115,7 +113,7 @@ func NewReplicator(s *Store, origin string) (*Replicator, error) {
 	for _, t := range replTables {
 		for _, ev := range []struct{ name, row string }{{"INSERT", "NEW."}, {"UPDATE", "NEW."}, {"DELETE", "OLD."}} {
 			// DELETE + INSERT, not OR REPLACE: the outer statement's conflict handling (UPSERT) wins over it.
-			// Dropped first so that a database with an older trigger gets this one.
+			// Dropped first so that the stored trigger is always this definition.
 			trigger := fmt.Sprintf("repl_%s_%s", t.name, strings.ToLower(ev.name))
 			stmts = append(stmts, "DROP TRIGGER IF EXISTS "+trigger, fmt.Sprintf(`CREATE TRIGGER %s AFTER %s ON %s BEGIN
 				DELETE FROM repl_dirty WHERE kind = '%s' AND key = json_array(%s);

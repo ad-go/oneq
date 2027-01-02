@@ -8,13 +8,11 @@ import (
 	"time"
 )
 
-// TestInitiatorDecisionUsesRawPub guards against addPeer deciding initiator/responder by comparing
-// NodeID() (the SHA-256 hash of the public key) instead of the raw public key, which is what
-// oneqnode.py (self.me.pub < pub, line ~1155) and the Rust client (engine.rs's me_pub < m.pub_key)
-// both compare. A hash's byte order has no relation to its input's, so the two rules can disagree —
-// with a real peer, both sides each concluding "I'm the responder" and nobody ever sending the
-// first INIT. This constructs a pub deliberately chosen so the two rules disagree, and checks
-// addPeer follows the raw-pub rule.
+// TestInitiatorDecisionUsesRawPub checks that addPeer decides initiator/responder by comparing the
+// raw public keys, as the Rust client does (engine.rs), not NodeID() (the SHA-256 hash of the key).
+// A hash's byte order has no relation to its input's, so the two rules can disagree — both sides
+// then concluding "I'm the responder" and nobody sending the first INIT. This constructs a pub for
+// which the two rules disagree.
 func TestInitiatorDecisionUsesRawPub(t *testing.T) {
 	me, err := GenerateIdentity()
 	if err != nil {
@@ -24,7 +22,7 @@ func TestInitiatorDecisionUsesRawPub(t *testing.T) {
 
 	// Find a pub (same length as a real one) that is lexicographically LESS than me.Pub (so the
 	// correct, raw-pub rule makes *me* the responder) but whose NodeID (sha256 hash) is GREATER
-	// than mine (so the old, buggy hash-based rule would have made me the initiator instead).
+	// than mine (so a hash-based rule would make me the initiator instead).
 	var peerPub []byte
 	base := make([]byte, pubLen)
 	copy(base, me.Pub)
@@ -59,10 +57,10 @@ func TestInitiatorDecisionUsesRawPub(t *testing.T) {
 
 	mn := newTestMeshNode(me, nil)
 	p := mn.addPeer(peerNodeID, peerPub, nil, nil, "")
-	// If this were still comparing NodeID (the bug), p.initiator would be true here, and addPeer
-	// would have already called sendInit on a nil mux and panicked before we got this far.
+	// Comparing NodeID would make p.initiator true here, and addPeer
+	// would call sendInit on a nil mux and panic before we got this far.
 	if p.initiator {
-		t.Fatal("addPeer decided initiator=true using the old NodeID-based rule; expected false (raw-pub rule)")
+		t.Fatal("addPeer decided initiator=true using a NodeID-based rule; expected false (raw-pub rule)")
 	}
 }
 
@@ -82,10 +80,10 @@ func mustMAC(s string) []byte {
 	return mac
 }
 
-// TestAcceptFrameRejectsSpoofedMAC guards the anti-spoofing checks ported from oneqnode.py's
-// _deliver (mesh.go's acceptFrame): a member may only send frames claiming its own MAC, never
-// another known member's and never ours — otherwise one member could impersonate another on the
-// virtual Ethernet segment just by setting the source MAC of a frame it forwards.
+// TestAcceptFrameRejectsSpoofedMAC guards mesh.go's acceptFrame: a member may only send frames
+// claiming its own MAC, never another known member's and never ours — otherwise one member could
+// impersonate another on the virtual Ethernet segment just by setting the source MAC of a frame it
+// forwards.
 func TestAcceptFrameRejectsSpoofedMAC(t *testing.T) {
 	me, err := GenerateIdentity()
 	if err != nil {

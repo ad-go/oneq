@@ -10,8 +10,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// oneqnode.py 0.0.3+ makes a responder session current only on the initiator's first packet, so the
-// initiator has to send one as soon as it has consumed the RESP, not at its next keepalive (25s).
+// A responder makes a session current only on the initiator's first packet, so the initiator has
+// to send one as soon as it has consumed the RESP, not at its next keepalive (25s).
 func TestInitiatorConfirmsNewSession(t *testing.T) {
 	me, err := GenerateIdentity()
 	if err != nil {

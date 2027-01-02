@@ -1,4 +1,4 @@
-//! tunmesh-pq/v2 wire protocol, byte-for-byte compatible with `meshproto.py` / `oneqtunel.py`.
+//! tunmesh-pq/v2 wire protocol, the same bytes as `relay/node/crypto.go` (oneqnode).
 //!
 //! Hybrid handshake: X25519 + ML-KEM-768 (the ML-KEM secret comes first in every KDF input), ChaCha20-Poly1305
 //! transport, HKDF-SHA256. Educational project, not independently audited.
@@ -62,7 +62,7 @@ impl hkdf::KeyType for Len {
     }
 }
 
-/// `HKDF-SHA256(salt = ck, ikm, info = "tunsec-pq kdf")`, 64 bytes (same as the Python `kdf`).
+/// `HKDF-SHA256(salt = ck, ikm, info = "tunsec-pq kdf")`, 64 bytes.
 pub fn kdf(ck: &[u8], ikm: &[u8]) -> [u8; 64] {
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, ck).extract(ikm);
     let info = [b"tunsec-pq kdf".as_slice()];
@@ -141,7 +141,7 @@ impl Identity {
         Ok(Identity { x_bytes, x_priv, dk, pub_bytes })
     }
 
-    /// Private form: x25519 key (32) || expanded ML-KEM decapsulation key (2400). Not the Python seed format.
+    /// Private form: x25519 key (32) || expanded ML-KEM decapsulation key (2400).
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut out = self.x_bytes.to_vec();
         out.extend_from_slice(self.dk.key_bytes().map_err(|_| anyhow!("ml-kem key bytes"))?.as_ref());
@@ -162,7 +162,7 @@ impl Identity {
         node_id(&self.pub_bytes)
     }
 
-    /// Proof of possession of this key for a registration (see `oneqpop.py`): open the challenge the relay sealed to our static
+    /// Proof of possession of this key for a registration (see POP.md): open the challenge the relay sealed to our static
     /// keys and return `{"nonce", "exp", "proof"}`. Fails if the challenge is not addressed to this key or is malformed.
     pub fn pop_answer(&self, ch: &serde_json::Value) -> Result<serde_json::Value> {
         use base64::Engine as _;
@@ -194,7 +194,7 @@ impl Identity {
     }
 }
 
-/// Label of the proof-of-possession key derivation (identical in oneqpop.py).
+/// Label of the proof-of-possession key derivation (identical in relay/pop.go).
 pub const POP_LABEL: &[u8] = b"oneq-pop-v1";
 
 // ---------------------------------------------------------------- handshake
@@ -533,7 +533,7 @@ pub fn data_receiver_index(pkt: &[u8]) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// The relay side of the proof of possession, as `oneqpop.make_challenge` / `verify` do it (the real one is Python).
+    /// The relay side of the proof of possession, as relay/pop.go does it.
     fn make_challenge(skey: &[u8], pub_key: &[u8]) -> serde_json::Value {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -610,24 +610,6 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(b)
     }
 
-    /// Cross-implementation check with the Python `oneqpop` (run by hand, see the comment in test_oneqpop.py):
-    /// step 1 writes a key and its public key, step 2 answers a challenge Python made for it.
-    #[test]
-    #[ignore]
-    fn pop_cross_check_with_python() {
-        let dir = std::env::var("ONEQ_POP_DIR").expect("ONEQ_POP_DIR");
-        let (keyf, chf, ansf) = (format!("{dir}/id.bin"), format!("{dir}/challenge.json"), format!("{dir}/answer.json"));
-        if !std::path::Path::new(&chf).exists() {
-            let a = Identity::generate().unwrap();
-            std::fs::write(&keyf, a.to_bytes().unwrap()).unwrap();
-            std::fs::write(format!("{dir}/pub.b64"), base64_encode_std(&a.pub_bytes)).unwrap();
-        } else {
-            let a = Identity::from_bytes(&std::fs::read(&keyf).unwrap()).unwrap();
-            let ch: serde_json::Value = serde_json::from_slice(&std::fs::read(&chf).unwrap()).unwrap();
-            std::fs::write(&ansf, a.pop_answer(&ch).unwrap().to_string()).unwrap();
-        }
-    }
-
     fn pair() -> (Identity, Identity) {
         let a = Identity::generate().unwrap();
         let b = Identity::generate().unwrap();
@@ -666,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn handshake_sizes_match_the_python_implementation() {
+    fn handshake_sizes() {
         let (i, r) = pair();
         let ((init, resp), _) = run(&i, &r);
         assert_eq!((init.len(), init[0]), (2349, 0x21));

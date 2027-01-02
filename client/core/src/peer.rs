@@ -20,7 +20,7 @@ pub struct Gate {
 }
 
 impl Gate {
-    /// Any program on this computer (the old behaviour; `--allow-any-local`).
+    /// Any program on this computer (`--allow-any-local`).
     pub fn any() -> Gate {
         Gate { allow: None }
     }

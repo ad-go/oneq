@@ -25,7 +25,7 @@ mode -> Load unpacked* stays a manual step.
 
 `install.ps1` copies the extension, registers the native host for Chrome, Brave, Edge, Chromium and Firefox and, with `-Relay` (repeatable, failover list) `-Community` `-User` [`-CaFile` `-Name`],
 fills the host's settings; the password comes from `-PasswordFile`, a hidden prompt, or later `set-password.ps1` / the extension's Settings (`-NoPassword` skips the prompt). The extension then connects by itself.
-`-StartAtLogon` additionally registers the old logon task (a proxy independent of the browser; `-ProxyArgs --allow-process,NAME` adds a program to the gate).
+`-StartAtLogon` additionally registers a logon task (a proxy independent of the browser; `-ProxyArgs --allow-process,NAME` adds a program to the gate).
 
     powershell -ExecutionPolicy Bypass -File .\install.ps1 -Relay https://relay.example.org:8443 -Community lan -User alice -CaFile ca.pem    # asks for the password once
     ./install.sh --relay https://relay.example.org:8443 --community lan --user alice --cafile ca.pem
@@ -39,7 +39,7 @@ fills the host's settings; the password comes from `-PasswordFile`, a hidden pro
                        [--socks 127.0.0.1:1080] [--status 127.0.0.1:1081] [--name my-laptop]
 
 2. Install the extension: open `chrome://extensions` (Brave: `brave://extensions`), turn on *Developer mode*, *Load unpacked*, choose `client/browser/extension`
-   (or unpack `oneq-browser-extension.zip` of the desktop packages and choose that folder).
+   (or unpack one of the packages above and choose its `extension` folder).
 3. Open an oneq host by address, `http://10.78.0.189/`, or by member name, `http://name.oneq/` (the name a member shows in the member list; the proxy resolves it).
    The toolbar icon is grey `!` while the proxy is not running, orange while it connects and clean when connected; the popup lists the members and their path
    (direct / relay).
@@ -58,10 +58,10 @@ this computer.
   so they are **served to browsers only**: for every accepted connection `oneqclient proxy` asks the operating system which program owns the client end (Windows
   `GetExtendedTcpTable`, Linux `/proc/net/tcp` + `/proc/*/fd`, macOS `lsof`) and closes the connection unless the program is a browser (`chrome`, `chromium`, `brave`, `msedge`,
   `firefox`, `librewolf`, `waterfox`, `vivaldi`, `opera`, `tor browser`; on macOS the "... Helper" processes of those). If the owner cannot be determined the connection is refused.
-  `--allow-process NAME` (repeatable, a fragment of the executable name) admits another program, `--allow-any-local` restores the old behaviour for every local program.
+  `--allow-process NAME` (repeatable, a fragment of the executable name) admits another program, `--allow-any-local` opens it to every local program.
   The popup shows the mode. Limit: an executable name is not an identity; a program of the same account that is called `chrome` is served (it could read the node key anyway),
   this keeps out other users' programs and tools that only know the port. The status page also checks the `Host` header and sends no CORS headers (web pages cannot read it).
-  The extension asks for the `proxy`, `storage` and `alarms` permissions and for access to `127.0.0.1`; it talks to nothing else.
+  The extension asks for the `proxy`, `storage`, `alarms` and `nativeMessaging` permissions and for access to `127.0.0.1`; apart from the update check (below) it talks to nothing else.
 
 ## Update check
 The extension looks at the latest GitHub release (`api.github.com/repos/ad-go/oneq/releases/latest`) about 1-2 minutes after the browser starts and then once a day; the option

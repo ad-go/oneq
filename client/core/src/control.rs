@@ -1,5 +1,5 @@
 //! Registry client: login, join (address and MAC allocation), member list. A minimal HTTPS/1.1 client over
-//! tokio-rustls (TLS 1.3, X25519MLKEM768 only), with failover between several oneqrelays like the Python node.
+//! tokio-rustls (TLS 1.3, X25519MLKEM768 only), with failover between several oneqrelays.
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,7 +77,7 @@ pub struct Control {
     identity: Option<Arc<Identity>>,
     /// the last proof (expiry in seconds since the epoch, proof): one challenge serves several registrations
     pop: Option<(u64, Value)>,
-    /// relays that answered 404 to the challenge request (older than the feature)
+    /// relays that answered 404 to the challenge request (no proof of possession there)
     pop_unsupported: std::collections::HashSet<String>,
 }
 
@@ -436,7 +436,7 @@ pub fn parse_routes(v: &Value, mesh: (Ipv4Addr, u8)) -> Vec<Route> {
             let (net, prefix) = r["cidr"].as_str()?.split_once('/')?;
             let (net, prefix): (Ipv4Addr, u8) = (net.parse().ok()?, prefix.parse().ok()?);
             let via: [u8; 16] = hex::decode(r["via"].as_str()?).ok()?.try_into().ok()?;
-            let prio = r["prio"].as_u64().map_or(100, |p| p.min(1000) as u16); // older relays send none
+            let prio = r["prio"].as_u64().map_or(100, |p| p.min(1000) as u16); // a relay may send none
             route_acceptable(net, prefix, mesh).then_some(Route { net, prefix, via, prio })
         })();
         if let Some(r) = parsed {
@@ -541,8 +541,8 @@ mod tests {
             ]
         );
         let old = json!({"routes": [{"cidr": "192.168.16.0/24", "via": gw}]});
-        assert_eq!(parse_routes(&old, mesh)[0].prio, 100, "an older relay sends no priority");
-        assert!(parse_routes(&json!({"nodes": []}), mesh).is_empty(), "an older relay sends none");
+        assert_eq!(parse_routes(&old, mesh)[0].prio, 100, "no priority sent");
+        assert!(parse_routes(&json!({"nodes": []}), mesh).is_empty(), "no routes sent");
     }
 
     #[test]

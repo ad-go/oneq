@@ -1,7 +1,5 @@
 # Proof of possession of the node key
 
-Companion to the section "Dovada de posesie a cheii nodului" of `README.md`.
-
 ## The problem
 
 A `node_id` is `SHA-256(public key)[:16]`, and public keys are public (the member list shows them). The relay is not trusted for identity
@@ -26,18 +24,18 @@ Rules:
 | registration with a valid proof | accepted; the node record gets `pop: true` (replicated) |
 | a node with `pop: true`, update without a proof | refused (403): also protects against downgrade |
 | a forged, expired or other node's proof | refused (403) |
-| no proof, record not protected, `require_pop` off | accepted (nodes without the feature keep working) |
-| no proof, `require_pop` on | refused (403) |
+| no proof, record not protected, `-require-pop` off | accepted (nodes without the feature keep working) |
+| no proof, `-require-pop` on | refused (403) |
 | the administrator deletes the node | the id can be registered again |
 | a relay that answers 404 to the challenge request | the client registers without a proof |
 
-Switches: `oneqrelay --require-pop` / `require_pop = yes` in `relay.conf`. Turn it on once all nodes can give a proof.
+Switch: `oneqrelay -require-pop`. Turn it on once all nodes can give a proof.
 
 ## What it does not do
 
-* It does not protect against a compromised relay (it can delete a node and give its address to another key; see the specification, section 12).
+* It does not protect against a compromised relay (it can delete a node and give its address to another key).
 * It does not cover the rest of the request: it stops somebody who does *not* hold the key, not an attacker who can read the TLS stream.
-* Without `require_pop`, a node that does not prove possession is accepted and can be squatted.
+* Without `-require-pop`, a node that does not prove possession is accepted and can be squatted.
 * An account holder who also has the key can register it, of course.
 
 ## Tests

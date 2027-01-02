@@ -42,6 +42,6 @@ auto-updates code from the download, loads no remote code, sends no cookies, ide
 
 ## Before every release
 1. Bump `version` in `client/browser/extension/manifest.json` (the stores reject a version that is not higher than the published one).
-2. `node --test client/browser/test`
+2. `node --test client/browser/test/*.test.js`
 3. `python client/browser/test/chrome_e2e.py` (Chromium) and `python client/browser/test/firefox_e2e.py` (Firefox) against a running proxy.
 4. `python client/browser/build-store.py`

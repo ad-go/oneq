@@ -1,4 +1,3 @@
-# Not yet run on GitHub: written from the commands that work locally (see the notes at the end of the file).
 name: ci
 on:
   push:
@@ -71,7 +70,7 @@ jobs:
           path: client/fuzz/artifacts/${{ matrix.target }}
 
   go:
-    name: Go relay/node prototype (${{ matrix.os }})
+    name: Go relay and node (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -109,13 +108,9 @@ jobs:
       - run: node client/browser/test/pac.test.js
 
 # Notes
-# * rust-audit and fuzz: not run yet (cargo-audit ran locally; cargo-fuzz needs nightly and a Linux runner). The same code is exercised on every platform by
+# * fuzz: cargo-fuzz needs nightly and a Linux runner. The same code is exercised on every platform by
 #   `cargo test -p oneq-core --lib fuzzing` (deterministic random and mutated input).
 # * Left out on purpose: client/browser/test/chrome_e2e.py (needs a browser), the Flutter app and the Android build, and every
-#   release/signing step. Release builds and signing keys belong in a separate workflow on `v*` tags that reads the signing key
-#   from GitHub Secrets; it is not written yet.
-# * go: the relay's own test suite covers the relay and node; some of its interop tests use WSL + a trixie chroot that only
-#   exists on the author's machine and skip themselves (not fail) when that isn't present. Nothing here creates a TUN device
-#   or needs root/CAP_NET_ADMIN (all exercised manually, see relay/README.md and relay/node/README.md's "Real TUN, real
-#   ping" sections) — go test is safe on a normal runner. "build the node for every target platform" is a compile-only smoke
-#   check (no binaries kept).
+#   release/signing step.
+# * go: the relay's own test suite covers the relay and node. Nothing here creates a TUN device or needs root/CAP_NET_ADMIN.
+#   "build the node for every target platform" is a compile-only smoke check (no binaries kept).

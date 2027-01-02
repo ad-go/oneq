@@ -34,7 +34,7 @@ func TestFederationSecretPersistsAcrossRestart(t *testing.T) {
 	}
 
 	if !bytes.Equal(secret1, secret2) {
-		t.Fatal("federation secret changed across restart — every federation link and token would silently break (this was a real bug before persistence)")
+		t.Fatal("federation secret changed across restart — every federation link and token would silently break")
 	}
 	t.Logf("OK: federation secret is stable across restart (%d bytes)", len(secret1))
 }

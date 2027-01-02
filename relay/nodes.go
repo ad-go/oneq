@@ -1,11 +1,6 @@
 // Node registry HTTP API: PUT/GET/DELETE /v1/c/{comm}/nodes[/{nid}], GET /v1/c/{comm}.
-// Mirrors meshdb.py's join_node IP/MAC allocation exactly (same hash-based formulas, so a real
-// oneq node pointed at this prototype would get IPs allocated the same deterministic way),
-// ownership/quota rules, and oneqrelay.py's h_put_node/h_list_nodes response shapes, including
-// proof-of-possession (pop.go) and the offer/relay-delegation/exit-node/routes fields routes.go and
-// relay.go add elsewhere. Still skips: NAT info beyond a bare type string (no endpoints/rendezvous
-// — the node doesn't do NAT traversal yet either, see relay/node/README.md), per-community-
-// relay federation attachment tracking (relay_at) — see main.go's file header for the rest.
+// Covers IP/MAC allocation (hash-based, deterministic), ownership/quota rules, proof of possession
+// (pop.go) and the offer/relay-delegation/exit-node/routes fields of routes.go.
 package main
 
 import (
@@ -20,8 +15,7 @@ import (
 	"time"
 )
 
-// nonNilStrings turns a nil slice into [] for JSON, same as the inline closure handleListNodes
-// already used for Endpoints below, factored out since handleAdminComm (admin.go) now needs it too.
+// nonNilStrings turns a nil slice into [] for JSON.
 func nonNilStrings(s []string) []string {
 	if s == nil {
 		return []string{}
@@ -29,7 +23,7 @@ func nonNilStrings(s []string) []string {
 	return s
 }
 
-// deriveMAC mirrors meshdb.derive_mac: sha256("mac"+node_id+salt byte), 0x02 prefix (locally administered, unicast) + 5 bytes.
+// deriveMAC: sha256("mac"+node_id+salt byte), 0x02 prefix (locally administered, unicast) + 5 bytes.
 func deriveMAC(nodeID []byte, salt byte) string {
 	h := sha256.Sum256(append(append([]byte("mac"), nodeID...), salt))
 	b := append([]byte{0x02}, h[:5]...)
@@ -40,8 +34,8 @@ func deriveMAC(nodeID []byte, salt byte) string {
 	return strings.Join(parts, ":")
 }
 
-// allocIP mirrors meshdb._alloc_ip: deterministic pseudo-random start from sha256("alloc"+node_id),
-// linear probe over the network's host addresses for the first address not in `taken`.
+// allocIP: deterministic pseudo-random start from sha256("alloc"+node_id), linear probe over the
+// network's host addresses for the first address not in `taken`.
 func allocIP(subnet string, nodeID []byte, taken map[string]bool) (string, error) {
 	_, ipnet, err := net.ParseCIDR(subnet)
 	if err != nil {
@@ -71,7 +65,7 @@ func allocIP(subnet string, nodeID []byte, taken map[string]bool) (string, error
 	return "", regErrorf(http.StatusInsufficientStorage, "community address space is full")
 }
 
-// joinNode mirrors Registry.join_node: allocate-or-update a node record, enforcing ownership
+// joinNode allocates or updates a node record, enforcing ownership
 // (an existing node id belongs to whoever registered it first, unless the caller is a community
 // admin), a public-key mismatch (409: the id is a hash of the key, so this means tampering or a
 // collision), the PoP lock (`pop: true` once verified, from then on every update needs a proof),
@@ -271,8 +265,8 @@ func handlePutNode(store *Store, popSecret []byte, requirePoP bool, stun *stunIn
 	}
 }
 
-// stunInfo mirrors the subset of oneqrelay.py's comm_info()'s "stun" field a node needs to run its
-// own NAT classification (node/nat.go's ClassifyNAT) against this relay's STUN service.
+// stunInfo is the "stun" field a node needs to run its own NAT classification (node/nat.go's
+// ClassifyNAT) against this relay's STUN service.
 type stunInfo struct{ Port, AltPort, ChangePort int }
 
 func popMode(required bool) string {
@@ -293,7 +287,7 @@ func prefixOf(cidr string) (int, int) {
 
 // handleChallenge issues a PoP challenge (pop.go) for a public key the caller claims; only the
 // holder of the matching private key can answer it, so this is safe to expose to any authenticated
-// community member (mirrors oneqrelay.py's h_challenge).
+// community member.
 func handleChallenge(popSecret []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		nid := req.PathValue("nid")
@@ -425,9 +419,7 @@ func handleAnnounce(store *Store, popSecret []byte) http.HandlerFunc {
 	}
 }
 
-// handleListNodes mirrors h_list_nodes: {"nodes": [...members()...], "routes": [...], "origin": ...}
-// — a richer shape than a bare node array, matched here so relayclient.go's real wire format
-// matches oneqrelay.py's.
+// handleListNodes returns {"nodes": [...members...], "routes": [...], "origin": ...}.
 func handleListNodes(store *Store, reg *registry, origin string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")
@@ -477,7 +469,7 @@ func routesJSON(routes []RouteRecord) []map[string]any {
 	return out
 }
 
-// handleDeleteNode mirrors delete_node: only the owner or a community admin may remove a node id.
+// handleDeleteNode: only the owner or a community admin may remove a node id.
 func handleDeleteNode(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")

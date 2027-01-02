@@ -35,7 +35,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     env = dict(os.environ, PATH=os.environ["PATH"] + os.pathsep + os.path.expanduser("~/.dotnet/tools"))
     msi = os.path.join(out, "oneq-node-windows-x64.msi")
-    cmd = ["wix", "build", "-arch", "x64", os.path.join(HERE, "oneq.wxs"), "-d", f"AppDir={appdir}", "-d", "Relay=no",
+    cmd = ["wix", "build", "-arch", "x64", os.path.join(HERE, "oneq.wxs"), "-d", f"AppDir={appdir}",
            "-d", f"Version={a.version}", "-d", "ProductName=oneq node", "-pdbtype", "none", "-o", msi]
     r = subprocess.run(cmd, env=env, capture_output=True, text=True)
     if r.returncode != 0:

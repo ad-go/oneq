@@ -1,18 +1,19 @@
 # NAT traversal
 
-Companion to the NAT sections of `README.md` and `ARCHITECTURE.md`, including the
-four additions: router port mapping, IPv6, port prediction and second-NAT detection.
+Companion to `ARCHITECTURE.md`: hole punching, STUN, router port mapping, IPv6, port prediction and second-NAT detection.
 
 Any node reaches any other through the relay (WebSocket, always attached). A direct UDP path is obtained in addition when the NATs allow it.
 
 ## What `oneqrelay` does
 
-It runs a STUN service by default (RFC 5389, with the port `CHANGE-REQUEST` of RFC 5780) on **three UDP ports** next to its listen address: `listen`, +1 and +2
-(`stun`, `stun_port`, `stun_alt_port`, `stun_change_port` in `relay.conf`; open them in the firewall). The registry announces them in `info.stun`
-(`port`, `alt_port`, `change_port`). The relay can also test whether a node accepts unsolicited packets: `POST /v1/c/<community>/nodes/<id>/nat-test` sends a
-Binding request from a port the node never contacted (only to the caller's own public address; loopback, link-local and multicast are refused; one probe per 5 s per node).
+With `-stun-port N` it runs a STUN service (RFC 5389, with the port `CHANGE-REQUEST` of RFC 5780) on **three UDP ports**: N, N+1 and N+2
+(open them in the firewall); without the flag there is no STUN service. The registry announces the ports in `stun` (`port`, `alt_port`, `change_port`).
 
-## What the node does (`oneqnode`, the Rust client, the apps)
+Of what a node reports about its NAT, the registry keeps and publishes only the type (`nat.type`) and the endpoints. `delta`, `cgnat`, `via`, `mapped` and
+`inbound` are not distributed, and there is no `nat-test` endpoint (the probe of a node's address that the Rust client asks for with
+`POST /v1/c/<community>/nodes/<id>/nat-test`).
+
+## What the Rust client and the apps do
 
 Three STUN transactions from the same UDP socket that carries the traffic:
 
@@ -21,9 +22,14 @@ Three STUN transactions from the same UDP socket that carries the traffic:
 3. main port with change-port -> the answer comes from the third, never contacted port: if it arrives, `cone`, otherwise `port-restricted`
    (local address = M1 means `open`, no NAT).
 
-The result (type, public address, "inbound") is shown in the registry, the admin page and the apps; the public address becomes a candidate for the others (not for
-`symmetric`: the port changes with the destination). It is measured again every 5 minutes or when the mapping changes. `oneqnode nat-check HOST:PORT` shows the
-result without joining a community (it also reports the port step of a symmetric NAT and whether a second NAT exists).
+The public address becomes a candidate for the others (not for `symmetric`: the port changes with the destination). It is measured again every 5 minutes or
+when the mapping changes.
+
+## What `oneqnode` does
+
+It makes the same three transactions once, at start, and publishes the type and the public address. A direct path is used when packets arrive from the peer on
+that address; otherwise the traffic goes through the relay. It does no hole punching, port mapping or port prediction, and uses IPv4 only.
+`oneqnode -natcheck HOST:PORT` shows the NAT type, the public address and the port step of a symmetric NAT without joining a community.
 
 ## Which pairs connect directly
 
@@ -53,16 +59,16 @@ Between two filtering NATs, a packet that reaches a NAT *before* that NAT has se
 and retransmission keeps the failed entry alive. So the two nodes send unsolicited packets only in **rounds** aligned to the relay's clock (measured at every registration, error
 at most half the RTT): every 4 s, in the first 3 rounds out of 10 (the ~32 s of silence lets the failed state expire), in bursts of 4 packets. When a packet from the other end arrives,
 the "hole" is used at once (INIT or probe), towards that address and only towards IPs it registered (a forged address cannot trigger a 2 KB handshake towards a third party).
-Between an `open`/`cone` node and anyone, the earlier continuous attempts remain.
+Between an `open`/`cone` node and anyone, the attempts are continuous.
 
 ## Automatic port mapping on the router (PCP, NAT-PMP, UPnP)
 
 If the NAT is not `open`, the node asks the home router to forward the node's UDP port: PCP first (RFC 6887, UDP 5351 on the gateway), then NAT-PMP (RFC 6886), then UPnP IGD
 (SSDP discovery, `AddPortMapping` over SOAP; `client/core/src/portmap.rs`). The mapping is renewed at half its lifetime and deleted when the node stops.
 The node **does not claim** to be open because the router said so: it asks the relay to probe the mapping's external address from a never-contacted port (`nat-test`), and only when the
-answer arrives does it publish `open` (with `via: pcp|natpmp|upnp`); the other nodes then try the address directly, without hole punching. An UPnP answer is accepted only from a private or
+answer arrives does it publish `open` (with `via: pcp|natpmp|upnp`). `oneqrelay` has no `nat-test`, so with it a mapping is never published as `open`. An UPnP answer is accepted only from a private or
 link-local address, with `LOCATION` and the control URL on that same address (a forged answer cannot send the node to a third party), and bodies are limited to 64 KB.
-Switch off with `--no-port-mapping` (`port_mapping = no` in `node.conf`).
+Switch off with `--no-port-mapping`.
 
 ## Second NAT (CGNAT, a router behind another router)
 
@@ -81,16 +87,15 @@ flows between the measurement and the punching, the target may be missed (the 16
 
 The node's data socket is dual-stack (`::` with `IPV6_V6ONLY` off; falls back to IPv4 if the system cannot). A global IPv6 address (2000::/3, the one the OS would use towards the internet, found
 without sending a packet) is published as `[address]:port`, and the others' IPv6 candidates are tried like the IPv4 ones. Two nodes with global IPv6 do not go through the NAT rules and do not
-fall back to the relay for NAT reasons. `--no-ipv6` (`ipv6 = no`) switches this off.
+fall back to the relay for NAT reasons. `--no-ipv6` switches this off.
 
 ## Where it lives (architecture)
 
 The STUN codec (RFC 5389 + change-port) and server (three UDP sockets on the relay) live in `relay/stun.go`; node-side classification, `can_punch` and the reachability probe live in
-`relay/node/nat.go` (Go) and `client/core/src/nat.rs` (Rust) — same constants, same RFC 5769 test vector. The registry stores `nat` in the presence record (`{type, mapped, inbound}` plus, when present,
-`delta` (port step of a symmetric NAT, +-1..64), `cgnat` and `via` (`pcp|natpmp|upnp`); replicated, with a TTL; the relay lets no other keys through). `can_punch` takes prediction and the second NAT into
-account (`nat.rs::can_punch_ex`, the Go node's equivalent); port mapping to the router (PCP/NAT-PMP/UPnP) is implemented in `client/core/src/portmap.rs` only (the Go node has none). The filtering
+`relay/node/nat.go` (Go) and `client/core/src/nat.rs` (Rust), with the same constants. `can_punch` takes prediction and the second NAT into
+account (`nat.rs::can_punch_ex`); port mapping to the router (PCP/NAT-PMP/UPnP) is implemented in `client/core/src/portmap.rs` only. The filtering
 test comes from a port the nodes never send to: otherwise the NAT would let the answer through, and an extra unsolicited packet would move the next mapping. The punch rounds are a pattern of the relay's
-clock (`PUNCH_PERIOD`, `PUNCH_CYCLE`, `PUNCH_ATTEMPTS`, `PUNCH_OFFSETS`), identical across implementations; without a measured clock the node tries continuously.
+clock (`PUNCH_PERIOD`, `PUNCH_CYCLE`, `PUNCH_ATTEMPTS`, `PUNCH_OFFSETS`); without a measured clock the node tries continuously.
 
 ## Tests
 
@@ -104,4 +109,4 @@ clock (`PUNCH_PERIOD`, `PUNCH_CYCLE`, `PUNCH_ATTEMPTS`, `PUNCH_OFFSETS`), identi
 
 * A mapping on the router works only if the router speaks PCP, NAT-PMP or UPnP IGD; a CGNAT with public addresses cannot be recognised as a second NAT.
 * Port prediction guesses (see above): a NAT with random ports stays on the relay.
-* Netfilter cannot reproduce a NAT with sequential allocation, so the lab tests prediction with models.
+* Netfilter cannot reproduce a NAT with sequential allocation, so prediction is tested with models.

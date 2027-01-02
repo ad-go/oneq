@@ -1,6 +1,5 @@
 //! The mesh engine: peers, sessions, direct/relay paths, hole punching and the L3 adapter. A single task owns all
-//! state and is driven by events (datagrams, relay frames, TUN packets, registry updates) and a 250 ms tick, the same
-//! structure and the same rules as `OneqNode` in `oneqnode.py`.
+//! state and is driven by events (datagrams, relay frames, TUN packets, registry updates) and a 250 ms tick.
 use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};

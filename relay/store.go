@@ -1,15 +1,12 @@
 // Persistent storage: communities, user accounts and the node registry, backed by SQLite —
-// modernc.org/sqlite, a pure-Go driver (no cgo, no C compiler needed), so the single static
-// binary / native cross-compile story from README.md is unaffected. This replaces the in-memory
-// maps nodeStore/authStore; meshdb.py's Store (SQLite + WAL) is the model.
+// modernc.org/sqlite, a pure-Go driver (no cgo, no C compiler needed), so the binary stays static
+// and cross-compiles natively.
 //
-// Sensitive values — right now just the federation HMAC secret, which used to be re-randomized on
-// every restart (breaking every federation link and invalidating every outstanding token each
-// time) — are encrypted at rest with AES-256-GCM under a local master key (master.key, generated
-// on first run like a node's identity file, 0600). This is field-level encryption, not whole-
-// database encryption (SQLCipher): simpler, keeps the pure-Go/no-cgo property, and only the values
-// that actually need confidentiality pay for it. Password hashes (scrypt) are already one-way and
-// don't need this; a future per-account TOTP secret would be the next candidate.
+// Sensitive values (the federation HMAC secret) are encrypted at rest with AES-256-GCM under a local
+// master key (master.key, generated on first run, 0600). This is field-level encryption, not
+// whole-database encryption (SQLCipher): simpler, keeps the pure-Go/no-cgo property, and only the
+// values that need confidentiality pay for it. Password hashes (scrypt) are one-way and don't need
+// it.
 package main
 
 import (
@@ -26,11 +23,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Schema changes mostly aren't migrated (no ALTER TABLE on upgrade): a database file with an
-// outdated admin/routes/relay-delegation/PoP schema needs to be deleted and recreated to pick up
-// the current columns/tables. The exception is columns added once this prototype started running
-// against real data on x/y/z, where dropping the database in place is no longer an option: those
-// are NOT NULL and migrated additively in OpenStore (addColumnIfMissing below) instead.
+// Schema changes are mostly not migrated: a database file with an outdated
+// admin/routes/relay-delegation/PoP schema needs to be deleted and recreated. Columns that must be
+// added to a database in use are NOT NULL and migrated additively in OpenStore
+// (addColumnIfMissing).
 const schema = `
 CREATE TABLE IF NOT EXISTS communities (
 	name TEXT PRIMARY KEY,
@@ -212,11 +208,8 @@ func (s *Store) decrypt(stored string) ([]byte, error) {
 	return gcm.Open(nil, nonce, ct, nil)
 }
 
-// --- federation secret: persisted (encrypted) in meta, generated once on first use. Fixes a real
-// bug in the pre-persistence relay: the secret was random per process, so EVERY restart broke
-// every federation link (signatures no longer verified) and silently invalidated every token and
-// password-derived login a user had open — nothing checked that explicitly, it just stopped
-// working. ---
+// --- federation secret: persisted (encrypted) in meta, generated once on first use. It must be
+// stable across restarts, or every federation link and outstanding token breaks. ---
 
 func (s *Store) FederationSecret() ([]byte, error) {
 	var encHex string
@@ -241,7 +234,7 @@ func (s *Store) FederationSecret() ([]byte, error) {
 	return secret, nil
 }
 
-// --- communities: create_community/update_community/delete_community (meshdb.py) ---
+// --- communities ---
 
 func (s *Store) EnsureCommunity(name, subnet string, mtu, maxNodes int) error {
 	_, err := s.db.Exec(`INSERT INTO communities (name, subnet, mtu, max_nodes) VALUES (?, ?, ?, ?)
@@ -249,8 +242,8 @@ func (s *Store) EnsureCommunity(name, subnet string, mtu, maxNodes int) error {
 	return err
 }
 
-// CreateCommunity mirrors create_community: fails (regErr 409, checked by the caller) if the name
-// is already taken — EnsureCommunity above is silent-if-exists, used only at relay startup.
+// CreateCommunity fails (regErr 409, checked by the caller) if the name is already taken —
+// EnsureCommunity above is silent-if-exists, used only at relay startup.
 func (s *Store) CreateCommunity(name, subnet string, mtu, maxNodes int) error {
 	_, err := s.db.Exec("INSERT INTO communities (name, subnet, mtu, max_nodes) VALUES (?, ?, ?, ?)", name, subnet, mtu, maxNodes)
 	return err
@@ -296,7 +289,7 @@ func (s *Store) ListCommunities() ([]CommunityRecord, error) {
 	return out, rows.Err()
 }
 
-// UpdateCommunity mirrors update_community: nil fields are left unchanged.
+// UpdateCommunity: nil fields are left unchanged.
 func (s *Store) UpdateCommunity(name string, mtu, maxNodes *int) error {
 	if mtu != nil {
 		if _, err := s.db.Exec("UPDATE communities SET mtu = ? WHERE name = ?", *mtu, name); err != nil {
@@ -311,7 +304,7 @@ func (s *Store) UpdateCommunity(name string, mtu, maxNodes *int) error {
 	return nil
 }
 
-// DeleteCommunity mirrors delete_community: cascades to its users, nodes, routes and relay grants.
+// DeleteCommunity cascades to its users, nodes, routes and relay grants.
 func (s *Store) DeleteCommunity(name string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -329,7 +322,7 @@ func (s *Store) DeleteCommunity(name string) error {
 	return tx.Commit()
 }
 
-// --- users: add_user/update_user/set_password/set_disabled/delete_user/users (meshdb.py) ---
+// --- users ---
 
 func (s *Store) AddUser(comm, user, passwordHash, role string, maxNodes int) error {
 	_, err := s.db.Exec(`INSERT INTO users (comm, user, hash, role, max_nodes) VALUES (?, ?, ?, ?, ?)
@@ -338,8 +331,8 @@ func (s *Store) AddUser(comm, user, passwordHash, role string, maxNodes int) err
 	return err
 }
 
-// CreateUser mirrors add_user: fails (regErr 409, checked by the caller) if the account exists —
-// AddUser above is upsert, used only for -seed-user at relay startup.
+// CreateUser fails (regErr 409, checked by the caller) if the account exists — AddUser above is
+// upsert, used only for -seed-user at relay startup.
 func (s *Store) CreateUser(comm, user, passwordHash, role string, maxNodes int) error {
 	_, err := s.db.Exec("INSERT INTO users (comm, user, hash, role, max_nodes) VALUES (?, ?, ?, ?, ?)",
 		comm, user, passwordHash, role, maxNodes)
@@ -376,7 +369,7 @@ type UserSummary struct {
 	MaxNodes, NumNodes int
 }
 
-// ListUsers mirrors Registry.users: every account of a community, with its node count, no hashes.
+// ListUsers: every account of a community, with its node count, no hashes.
 func (s *Store) ListUsers(comm string) ([]UserSummary, error) {
 	rows, err := s.db.Query(`SELECT u.user, u.role, u.disabled, u.max_nodes,
 		(SELECT COUNT(*) FROM nodes n WHERE n.comm = u.comm AND n.owner = u.user)
@@ -398,8 +391,8 @@ func (s *Store) ListUsers(comm string) ([]UserSummary, error) {
 	return out, rows.Err()
 }
 
-// UpdateUser mirrors update_user: nil fields are left unchanged; a role change bumps tokgen (so
-// tokens already issued, which carry the old role, stop being accepted — see auth.go's authenticate).
+// UpdateUser: nil fields are left unchanged; a role change bumps tokgen (so tokens already issued,
+// which carry the old role, stop being accepted — see auth.go's authenticate).
 func (s *Store) UpdateUser(comm, user string, role *string, maxNodes *int) error {
 	if role != nil {
 		if _, err := s.db.Exec("UPDATE users SET role = ?, tokgen = tokgen + 1 WHERE comm = ? AND user = ? AND role != ?",
@@ -415,7 +408,7 @@ func (s *Store) UpdateUser(comm, user string, role *string, maxNodes *int) error
 	return nil
 }
 
-// SetPassword mirrors set_password: also bumps tokgen, revoking every token issued under the old password.
+// SetPassword also bumps tokgen, revoking every token issued under the old password.
 func (s *Store) SetPassword(comm, user, passwordHash string) error {
 	_, err := s.db.Exec("UPDATE users SET hash = ?, tokgen = tokgen + 1 WHERE comm = ? AND user = ?", passwordHash, comm, user)
 	return err
@@ -437,12 +430,12 @@ func (s *Store) DeleteUser(comm, user string) error {
 	return err
 }
 
-// --- nodes: join_node/delete_node/members (meshdb.py) ---
+// --- nodes ---
 
 type NodeRecord struct {
 	Pub, Name, IP, MAC, Owner, NatType, ExitNodeBy string
 	Offer, ExitNode, PoP                           bool
-	Endpoints                                      []string // "ip:port" candidates this node reported reaching it at (set_presence in meshdb.py; simplified here to live on the node row, not a separate TTL presence record — see nodes.go's header)
+	Endpoints                                      []string // "ip:port" candidates this node reported reaching it at
 
 	// Self-reported at announce time (nodes.go's handleAnnounce), before the node has even logged
 	// in — proved only by possession of its own key (VerifyPoP), never by a community account. The
@@ -565,8 +558,8 @@ func (s *Store) CountNodesByOwner(comm, owner string) (int, error) {
 	return n, err
 }
 
-// DeleteNode mirrors delete_node: also drops any route whose gateway is this node, same as
-// meshdb.py (a route through a node that is gone points nowhere).
+// DeleteNode also drops any route whose gateway is this node (a route through a node that is gone
+// points nowhere).
 func (s *Store) DeleteNode(comm, id string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -611,15 +604,14 @@ func (s *Store) SetExitNode(comm, id string, enabled bool, by string) error {
 	return err
 }
 
-// --- routes through a gateway node: set_route/del_route/routes (meshdb.py). Unlike meshdb.py this
-// has no "legacy one-gateway-per-network" key shape to stay compatible with — this store is new. ---
+// --- routes through a gateway node ---
 
 type RouteRecord struct {
 	CIDR, Via, By string
 	Prio          int
 }
 
-// SetRoute mirrors set_route, minus the legacy-key migration (nothing to migrate from here).
+// SetRoute adds or updates one gateway of a network.
 func (s *Store) SetRoute(comm, cidr, via, by string, prio int) error {
 	_, err := s.db.Exec(`INSERT INTO routes (comm, cidr, via, by, prio) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(comm, cidr, via) DO UPDATE SET prio = excluded.prio, by = excluded.by`, comm, cidr, via, by, prio)
@@ -652,7 +644,7 @@ func (s *Store) CountAllRoutes(comm string) (int, error) {
 	return n, err
 }
 
-// RouteGateways returns the via-node-ids already routing cidr, used to enforce ROUTE_MAX_GATEWAYS.
+// RouteGateways returns the via-node-ids already routing cidr, used to enforce the per-network gateway limit.
 func (s *Store) RouteGateways(comm, cidr string) ([]string, error) {
 	rows, err := s.db.Query("SELECT via FROM routes WHERE comm = ? AND cidr = ?", comm, cidr)
 	if err != nil {
@@ -670,8 +662,8 @@ func (s *Store) RouteGateways(comm, cidr string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// ListRoutes mirrors Registry.routes: only routes whose gateway node still exists and whose owner
-// is still a live (non-disabled) account, sorted by network, then priority.
+// ListRoutes: only routes whose gateway node still exists and whose owner is a live (non-disabled)
+// account, sorted by network, then priority.
 func (s *Store) ListRoutes(comm string) ([]RouteRecord, error) {
 	rows, err := s.db.Query(`SELECT r.cidr, r.via, r.by, r.prio FROM routes r
 		JOIN nodes n ON n.comm = r.comm AND n.id = r.via
@@ -693,7 +685,7 @@ func (s *Store) ListRoutes(comm string) ([]RouteRecord, error) {
 	return out, rows.Err()
 }
 
-// --- delegated relay nodes: grant_relay/revoke_relay/relay_grants (meshdb.py) ---
+// --- delegated relay nodes ---
 
 type RelayGrant struct {
 	By       string
@@ -733,7 +725,7 @@ func (s *Store) RelayGrant(comm, id string, nowMs int64) (*RelayGrant, error) {
 	return &g, nil
 }
 
-// RelayGrants mirrors relay_grants: node id -> grant, for every grant in force (not expired).
+// RelayGrants: node id -> grant, for every grant in force (not expired).
 func (s *Store) RelayGrants(comm string, nowMs int64) (map[string]*RelayGrant, error) {
 	rows, err := s.db.Query("SELECT id, by, max_kbps, exp FROM relay_grants WHERE comm = ? AND (exp = 0 OR exp > ?)", comm, nowMs)
 	if err != nil {

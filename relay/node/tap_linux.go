@@ -1,9 +1,7 @@
 //go:build linux
 
-// Linux TAP device: mirrors oneqnode.py's Tap/configure_tap exactly (same ioctl, same `ip` command
-// sequence) — see mesh.go's file header for why this node needs L2/TAP, not L3/TUN. Unlike a TUN
-// device opened with IFF_VNET_HDR (main.go's old tunHeaderOffset dance, now gone), IFF_NO_PI means
-// the kernel never prepends anything to a frame: Read/Write here are plain, no offset math needed.
+// Linux TAP device: see mesh.go's file header for why this node needs L2/TAP, not L3/TUN. With
+// IFF_NO_PI the kernel never prepends anything to a frame: Read/Write are plain, no offset math.
 package main
 
 import (
@@ -21,10 +19,10 @@ type tapDevice struct {
 	name string
 }
 
-// createTAP opens a new TAP interface (or attaches to a persistent one of the same name), mirroring
-// oneqnode.py's Tap.__init__: IFF_TAP|IFF_NO_PI, non-blocking. mtu is unused here (configureTAP sets
-// it via "ip link set mtu" below, once the interface exists) — only the Windows/macOS TUN shim
-// (tap_tunshim.go) needs it at creation time.
+// createTAP opens a new TAP interface (or attaches to a persistent one of the same name):
+// IFF_TAP|IFF_NO_PI, non-blocking. mtu is unused here (configureTAP sets it via "ip link set mtu",
+// once the interface exists) — only the Windows/macOS TUN shim (tap_tunshim.go) needs it at
+// creation time.
 func createTAP(name string, mtu int) (*tapDevice, error) {
 	fd, err := unix.Open(cloneDevicePath, unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -45,8 +43,8 @@ func createTAP(name string, mtu int) (*tapDevice, error) {
 
 func (t *tapDevice) Name() (string, error) { return t.name, nil }
 
-// Read/Write match golang.zx2c4.com/wireguard/tun.Device's batched signature (so mesh.go/direct.go
-// didn't need to change their call sites) but only ever handle bufs[0] — this node never batches.
+// Read/Write match golang.zx2c4.com/wireguard/tun.Device's batched signature (shared with the TUN
+// shim) but only ever handle bufs[0] — this node never batches.
 func (t *tapDevice) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	n, err := t.file.Read(bufs[0][offset:])
 	if err != nil {
@@ -71,8 +69,8 @@ func (t *tapDevice) Close() error { return t.file.Close() }
 // (tap_tunshim.go) needs one, since it has no real L2 layer to ask.
 func (t *tapDevice) learnIPMAC(ip net.IP, mac []byte) {}
 
-// configureTAP mirrors oneqnode.py's configure_tap exactly: flush, down, set MAC, set MTU, add the
-// address, up — in that order (the MAC can't be changed while the interface is up).
+// configureTAP: flush, down, set MAC, set MTU, add the address, up — in that order (the MAC can't
+// be changed while the interface is up).
 func (t *tapDevice) configureTAP(mac, cidr string, mtu int) error {
 	name := t.name
 	if err := run("ip", "addr", "flush", "dev", name); err != nil {

@@ -43,7 +43,7 @@ struct FfiConfig {
     accept_routes: bool,
     #[serde(default)]
     exit_node: Option<String>,
-    /// check GitHub for new releases (default true)
+    /// check git.1q.ro for new releases (default true)
     #[serde(default = "yes")]
     update_check: bool,
 }

@@ -16,8 +16,8 @@ import (
 
 // startRelay boots a full relay (relay+fed) on a random local port and returns its base http:// URL,
 // plus a token already valid for community "oneq" on this instance (each has its own user database,
-// so each needs its own token — real federation shares a user store across instances, which this
-// prototype doesn't do yet, see fed.go's header).
+// so each needs its own token — these two instances do not
+// replicate their registries).
 func startRelay(t *testing.T, origin string, secret []byte) (url string, reg *registry, fl *fedLinks, token string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -55,7 +55,7 @@ func TestFederationDeliversAcrossTwoRelays(t *testing.T) {
 	urlA, _, _, tokenA := startRelay(t, "A", secret)
 	urlB, regB, flB, tokenB := startRelay(t, "B", secret)
 
-	// B dials out to A (A accepts inbound federation links; this mirrors x/y/z each dialing its peers).
+	// B dials out to A (A accepts inbound federation links).
 	go func() {
 		for {
 			if err := dialFed(context.Background(), urlA, "B", secret, flB, regB); err == nil {

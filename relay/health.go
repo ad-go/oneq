@@ -1,7 +1,6 @@
-// GET /v1/health: mirrors oneqrelay.py's h_health exactly ({"status":"ok","origin":...,"peers":...,
-// "links":[...]} plus an optional "stun" object) — unauthenticated, used by the Docker healthcheck
-// script (/usr/local/bin/healthcheck's "oneqrelay (/v1/health) nu raspunde ok" check) and by anything
-// else that wants a cheap liveness probe.
+// GET /v1/health: {"status":"ok","origin":...,"peers":...,"links":[...]} plus an optional "stun"
+// object — unauthenticated, used by the Docker healthcheck script and anything else that wants a
+// cheap liveness probe.
 package main
 
 import (

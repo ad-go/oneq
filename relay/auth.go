@@ -1,9 +1,6 @@
-// Token and password format wire-compatible with meshdb.py (make_token/parse_token/hash_password/
-// check_password): a oneq login token or password hash created by the real Python relay verifies
-// here unchanged, and vice versa — see auth_test.go for a cross-language round trip. Accounts are
-// persisted via Store (store.go, SQLite). Scope: login + bearer-token auth only;
-// no TOTP second factor for community accounts (the separate admin login in admin.go has one), no
-// per-account node quota enforcement beyond what's checked here.
+// Accounts, passwords (scrypt) and login tokens. Accounts are persisted via Store (store.go,
+// SQLite). Scope: login + bearer-token auth; community accounts have no TOTP here (the /admin
+// login has its own, admin.go and admin_scope.go).
 package main
 
 import (
@@ -71,7 +68,7 @@ func parseToken(secret []byte, token string, now time.Time) (*tokenPayload, erro
 	return &d, nil
 }
 
-// scrypt$N$r$p$b64u(salt)$b64u(hash) — identical field order/encoding to meshdb.hash_password.
+// scrypt$N$r$p$b64u(salt)$b64u(hash)
 func hashPassword(password string, n int) (string, error) {
 	salt := make([]byte, 16)
 	if _, err := cryptorand.Read(salt); err != nil {
@@ -117,11 +114,11 @@ func newAuthStore(secret []byte, store *Store) *authStore {
 }
 
 func (a *authStore) addUser(comm, user, password, role string) error {
-	h, err := hashPassword(password, 1<<15) // SCRYPT_N = 2**15, same as meshdb.py
+	h, err := hashPassword(password, 1<<15) // scrypt N
 	if err != nil {
 		return err
 	}
-	return a.store.AddUser(comm, user, h, role, 5) // max_nodes=5, meshdb.py's default
+	return a.store.AddUser(comm, user, h, role, 5) // default max_nodes=5
 }
 
 func (a *authStore) login(comm, user, password string) (string, bool) {
@@ -149,8 +146,8 @@ func (a *authStore) authenticate(token string) *claims {
 	return &claims{Comm: d.C, User: d.U, Role: acc.Role}
 }
 
-// handleLogin mirrors h_login: per-IP and per-account lock-out via loginGuard (same backoff as
-// server/oneqrelay.py's LoginGuard), checked before the password and cleared only on success.
+// handleLogin: per-IP and per-account lock-out via loginGuard, checked before the password and
+// cleared only on success.
 func handleLogin(a *authStore, guard *loginGuard) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		var body struct{ Community, User, Password string }
@@ -186,8 +183,7 @@ func claimsFrom(req *http.Request) *claims {
 }
 
 // requireAuth wraps a handler, requiring "Authorization: Bearer <token>" for the {comm} in the
-// path, and makes the claims (community, user, role) available to it via claimsFrom — mirrors
-// oneqrelay.py's self.claims(request, comm), whose return value every handler receives directly.
+// path, and makes the claims (community, user, role) available to it via claimsFrom.
 func requireAuth(a *authStore, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		auth := req.Header.Get("Authorization")
@@ -209,8 +205,7 @@ func requireAuth(a *authStore, next http.HandlerFunc) http.HandlerFunc {
 }
 
 // requireCommAdmin wraps requireAuth's result, additionally requiring the community-account role
-// "admin" (not the separate admin-page operator password) — mirrors the `if c["r"] != "admin"`
-// checks in oneqrelay.py's h_put_relay/h_del_relay/h_put_route/h_del_route/h_put_exit_node/h_del_exit_node.
+// "admin" (not the separate admin-page operator password).
 func requireCommAdmin(a *authStore, next http.HandlerFunc) http.HandlerFunc {
 	return requireAuth(a, func(w http.ResponseWriter, req *http.Request) {
 		if claimsFrom(req).Role != "admin" {

@@ -16,14 +16,9 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// answerPoPForTest plays the node's side of the PoP protocol (pop.go's header: never ported to a
-// real Go node-to-Go-relay round trip, only cross-checked against the real Python client in
-// pop_test.go) against popTestPrivB64/popTestPubB64/popTestNidHex, the same fixed identity
-// pop_test.go uses — so this test is the first proof that a Go answerer, using exactly these
-// formulas, satisfies this Go relay's own MakeChallenge/VerifyPoP. node/pop.go's AnswerPoP (the
-// real node binary's implementation) carries the identical math; it cannot import this package
-// (both are "package main") so it isn't shared code, only shared design, confirmed independently
-// in node/pop_test.go against the very same fixed vector.
+// answerPoPForTest plays the node's side of the PoP protocol against the fixed identity of
+// pop_test.go (popTestPrivB64/popTestPubB64/popTestNidHex). node/pop.go carries the same math; the
+// two cannot share code (both are "package main").
 func answerPoPForTest(t *testing.T, privB64 string, ch *popChallenge) *popProofMsg {
 	t.Helper()
 	priv, err := base64.StdEncoding.DecodeString(privB64)

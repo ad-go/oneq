@@ -233,8 +233,6 @@ Copiază `oneq-client-android-arm64.apk` pe telefon și deschide-l (permite inst
 
 ## 5. Nodul Linux (`oneqnode`)
 
-La trecerea de la pachetul `oneqnode-go`, instalează `oneqnode` și pornește din nou fiecare instanță: `sudo systemctl enable --now oneqnode@oneq0` (setările și cheia rămân).
-
 ```bash
 sudo apt-get install oneqnode
 sudo install -d -m 700 /etc/oneq
@@ -257,7 +255,6 @@ Până la 4 noduri pot anunța aceeași rețea; clientul folosește unul care r�
 
 ## 7. Întreținere și probleme
 
-- **Releu de la o versiune cu `relay-go`:** `sudo apt-get install oneqrelay` mută singur setările în `/etc/oneq/relay.env` și baza în `/var/lib/oneq/relay` (copia veche rămâne cu sufixul `.old`).
 - **Actualizare:** Debian `sudo apt-get update && sudo apt-get upgrade`; restul: instalezi pachetul nou peste cel vechi. La relee federate, actualizează-le pe rând.
 - **Copie de siguranță:** baza de date și `master.key` ale releului, plus fișierele de secrete.
 - **„too many failures”:** prea multe parole greșite; așteaptă.

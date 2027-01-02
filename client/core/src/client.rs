@@ -48,7 +48,7 @@ pub struct Config {
     pub no_ipv6: bool,
     /// use the networks the administrator routed through a gateway member (only private networks outside the mesh; installed in the operating system)
     pub accept_routes: bool,
-    /// do not check GitHub for new releases (the check is on by default; it only informs, nothing is installed)
+    /// do not check git.1q.ro for new releases (the check is on by default; it only informs, nothing is installed)
     pub no_update_check: bool,
     /// name of the exit node to use (routes 0.0.0.0/1 and 128.0.0.0/1 through it; relay IPs get /32 exceptions via the original gateway)
     pub exit_node: Option<String>,

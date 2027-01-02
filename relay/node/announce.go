@@ -5,9 +5,8 @@
 // self-reported exit/routing capability, which the operator reviews and approves in /admin
 // (the relay's admin.go) — see runRelayMode's call to announceToRelays, right before dialRelayClient.
 //
-// Best-effort by design: a relay that doesn't have this endpoint yet (an older the relay, or the
-// real oneqrelay.py, which doesn't implement it at all) just 404s, logged and ignored — this must
-// never block a node that only wants to log in and mesh normally.
+// Best-effort by design: a relay without this endpoint answers 404, logged and ignored — this
+// must never block a node that only wants to log in and mesh normally.
 package main
 
 import (

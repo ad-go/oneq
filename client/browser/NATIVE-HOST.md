@@ -15,7 +15,7 @@ extension (options form, popup)              oneqclient native-host             
    (`nativehost::is_launch`) and runs the host instead of a command.
 2. **Lifetime**: the proxy is a child of the host and the host lives as long as the browser's pipe. Closing the pipe (the browser exits) stops the proxy; if the host is
    killed abruptly the proxy ends by itself (`oneqclient proxy --exit-with-pid HOSTPID` polls the host's process). The SOCKS5 port therefore exists only during the browser
-   session. (The proxy still serves browsers only, see the main README.)
+   session. (The proxy serves browsers only, see [README.md](README.md).)
 3. **Registration** (`oneqclient native-host install`): a manifest for Chromium browsers (`allowed_origins`: the extension ids) and one for Firefox
    (`allowed_extensions`: `k@1q.ro`); Windows: `HKCU\Software\<Browser>\NativeMessagingHosts\ro.1q.oneq` for Chrome, Brave, Edge, Chromium and Firefox; macOS and
    Linux: the browsers' `NativeMessagingHosts` directories, only for browsers that are installed. `uninstall` removes them. No administrator rights, nothing outside the

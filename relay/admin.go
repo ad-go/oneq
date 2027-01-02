@@ -1,13 +1,7 @@
-// Admin page: a single operator password (+ optional TOTP), wire-compatible token format with
-// server/oneqadmin.py's make_admin_token/check_admin_token ("a1." + payload + signature, same HMAC
-// scheme as the community tokens but its own namespace/payload shape — see admin_test.go for the
-// cross-language check). Scope: login, overview, node delete, community/user CRUD (see
-// handleAdminCommAdd etc. below), and a Users section (add/edit/delete, with owner pickers on node
-// edit/approve as dropdowns), community add/edit/delete — not federation peer management, which
-// stays API-only (see relay/README.md). The page itself is in static/. Validation mirrors oneqadmin.py's
-// h_comm_add/h_comm_edit/h_comm_del/h_user_add/h_user_edit/h_user_del and meshdb.py's
-// create_community/update_community/delete_community/add_user/update_user/set_password/
-// set_disabled/delete_user.
+// Admin page: a single operator password (+ optional TOTP); the session token is "a1." + payload +
+// HMAC signature, signed like a community token but with its own payload, so neither passes for the
+// other. Scope: login, overview, nodes, communities, users; federation peer management is API-only
+// (see README.md). The page itself is in static/.
 package main
 
 import (
@@ -35,7 +29,7 @@ import (
 	"rsc.io/qr"
 )
 
-// nameRe mirrors meshdb.NAME_RE: community and user names.
+// nameRe: community and user names.
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,64}$`)
 
 const adminTokenTTL = time.Hour
@@ -357,11 +351,10 @@ func handleAdminEditNode(store *Store) http.HandlerFunc {
 // handleAdminApprovePending turns a Pending row (nodes.go's handleAnnounce — no owner, no address,
 // created from self-reported identity/capability alone, proved only by key possession) into a full
 // member: the operator picks an existing account to own it and optionally overrides the device's
-// own self-reported name, and this allocates IP/MAC the same deterministic way joinNode does for an
-// ordinary first registration (allocIP/deriveMAC, nodes.go) — joinNode itself doesn't apply here
-// since for it cur != nil (the pending row already exists) always means "update", never "allocate".
-// Rejecting is just the existing DELETE .../nodes/{nid} (handleAdminDeleteNode) — a pending row is a
-// row like any other, nothing pending-specific to undo.
+// self-reported name, and this allocates IP/MAC as joinNode does for a first registration
+// (allocIP/deriveMAC, nodes.go) — joinNode itself doesn't apply here, since for it an existing row
+// always means "update", never "allocate". Rejecting is the DELETE .../nodes/{nid} endpoint
+// (handleAdminDeleteNode).
 func handleAdminApprovePending(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")
@@ -463,8 +456,7 @@ func handleAdminApprovePending(store *Store) http.HandlerFunc {
 }
 
 // buildNodeSettings is the shared shape for both the plain (admin-only, no secret) and encrypted
-// (client-install, real password) exports — see settings/oneq-settings-*.json in the repo for the
-// format desktop/mobile clients already import.
+// (client-install, real password) exports: the settings file the clients import.
 func buildNodeSettings(r *NodeRecord, comm, nid string, fpm *fedPeerManager, host, password string) (map[string]any, string) {
 	relays := []string{"https://" + host}
 	if fpm != nil {
@@ -824,7 +816,7 @@ func handleAdminUserDel(store *Store, protected ...string) http.HandlerFunc {
 	}
 }
 
-// --- federation peers: POST/DELETE /admin/api/federation/peers (oneqadmin.py's h_peer_add/h_peer_del) ---
+// --- federation peers: POST/DELETE /admin/api/federation/peers ---
 
 func handleAdminPeerAdd(fpm *fedPeerManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
@@ -859,7 +851,7 @@ func federationStatus(fpm *fedPeerManager) map[string]any {
 	return map[string]any{"peers": peers}
 }
 
-// handleAdminComm mirrors oneqadmin.py's h_comm: one community's users and nodes, for the admin page.
+// handleAdminComm: one community's users and nodes, for the admin page.
 func handleAdminComm(store *Store, reg *registry, protected ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.PathValue("comm")

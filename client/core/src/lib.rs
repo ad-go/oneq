@@ -1,6 +1,6 @@
 //! oneq client core: the post-quantum layer-2 mesh seen from a layer-3 device (Windows, macOS, Android, Linux).
 //!
-//! Wire-compatible with the Python `oneqnode` (`tunmesh-pq/v2`). Educational project, not independently audited.
+//! Wire protocol `tunmesh-pq/v2`, shared with `oneqnode`. Educational project, not independently audited.
 mod approvals;
 pub mod atrest;
 pub mod client;
@@ -23,7 +23,6 @@ pub mod portmap;
 pub mod protect;
 pub mod proxy;
 pub mod relay;
-pub mod relaysvc;
 pub mod routes_os;
 pub mod settingsenc;
 pub mod socks;

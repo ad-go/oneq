@@ -33,6 +33,6 @@ Aceeași rețea (sau rolul de exit node) poate fi dat **la până la 4 noduri**,
 - Relay-ul e de încredere doar pentru *apartenență* (cine intră în comunitate, ce adresă primește), niciodată pentru confidențialitate.
 - Planul de date continuă dacă toate relay-urile cad; doar intrarea de noi membri are nevoie de ele.
 - Topologie completă (n² sesiuni): gândit pentru zeci de noduri, nu mii.
-- Un gateway/exit-node fără `ip_forward`+NAT configurat pe gazdă rămâne "viu" în mesh dar nu duce traficul mai departe — nu există încă o verificare automată a asta.
+- Un gateway/exit-node fără `ip_forward`+NAT configurat pe gazdă rămâne "viu" în mesh dar nu duce traficul mai departe — nu există o verificare automată pentru asta.
 
 Detalii: `NAT.md` (hole punching, STUN, PCP/NAT-PMP/UPnP), `POP.md` (dovada de posesie a cheii nodului), `client/README.md` (opțiunile clientului).

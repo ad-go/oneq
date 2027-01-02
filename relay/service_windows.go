@@ -25,8 +25,8 @@ const windowsServiceName = "oneqrelay"
 // invocation), or hands it to the Windows Service Control Manager when Windows itself started this
 // process as the installed service — in which case `run` is started in a goroutine and this
 // function reports status to the SCM until asked to stop, since `run` itself has no shutdown path
-// (it blocks on log.Fatal(http.ListenAndServe(...)), matching the rest of this prototype's
-// simplicity — a stop request just exits the process, same as Ctrl-C would from a console).
+// (it blocks on log.Fatal(http.ListenAndServe(...))) — a stop request just exits the process, same
+// as Ctrl-C would from a console.
 func runAsServiceOrForeground(run func()) {
 	isService, err := svc.IsWindowsService()
 	if err != nil || !isService {

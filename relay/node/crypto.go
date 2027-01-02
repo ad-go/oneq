@@ -1,9 +1,6 @@
-// tunmesh-pq/v2 wire protocol (see server/meshproto.py's docstring for the exact format): the
-// hybrid X25519 + ML-KEM-768 handshake (INIT/RESP) and ChaCha20-Poly1305 transport encryption
-// (DATA), ported line-for-line from meshproto.py + the primitives it reuses from oneqtunel.py
-// (H, kdf, aead_encrypt/decrypt, ReplayWindow). See crypto_test.go for interop proof against the
-// real Python code: a Go-built INIT is consumed correctly by meshproto.init_consume, and a
-// Python-built RESP is consumed correctly by respConsume here.
+// tunmesh-pq/v2 wire protocol: the hybrid X25519 + ML-KEM-768 handshake (INIT/RESP) and
+// ChaCha20-Poly1305 transport encryption (DATA). The Rust client (client/core) speaks the same
+// protocol.
 package main
 
 import (
@@ -45,7 +42,7 @@ var label = []byte("tunmesh-pq/v2 hybrid X25519+ML-KEM-768 ChaCha20Poly1305 SHA2
 
 var ErrHandshake = errors.New("handshake failed")
 
-// --- Identity: hybrid static key, matching server/oneqtunel.py's Identity / X25519+ML-KEM-768. ---
+// --- Identity: hybrid static key, X25519 + ML-KEM-768. ---
 
 type Identity struct {
 	xPriv *ecdh.PrivateKey
@@ -70,11 +67,8 @@ func assembleIdentity(xPriv *ecdh.PrivateKey, dk *mlkem.DecapsulationKey768) *Id
 	return &Identity{xPriv: xPriv, dk: dk, Pub: pub}
 }
 
-// IdentityFromBytes mirrors oneqtunel.Identity.from_bytes/to_bytes: 32-byte raw X25519 private key +
-// 64-byte ML-KEM-768 seed (FIPS 203's standardized KeyGen_internal(seed) is deterministic, and
-// crypto/mlkem.NewDecapsulationKey768 takes the same compact seed Python's `cryptography` library
-// stores — unlike the Rust client, which needs the fully expanded 2400-byte key and so cannot load a
-// Python-generated identity at all; see crypto_test.go for the proof this round-trips byte-for-byte).
+// IdentityFromBytes reads the 96-byte form written by ToBytes: 32-byte raw X25519 private key +
+// 64-byte ML-KEM-768 seed (FIPS 203 KeyGen_internal(seed) is deterministic).
 func IdentityFromBytes(b []byte) (*Identity, error) {
 	if len(b) != xLen+64 {
 		return nil, errors.New("bad private key length")
@@ -104,7 +98,7 @@ func NodeID(pub []byte) []byte {
 
 func splitPub(pub []byte) (x, kem []byte) { return pub[:xLen], pub[xLen:] }
 
-// --- primitives: H, kdf, aead_encrypt/decrypt — same formulas as oneqtunel.py. ---
+// --- primitives: H, kdf, aead_encrypt/decrypt. ---
 
 func H(parts ...[]byte) []byte {
 	h := sha256.New()
@@ -114,7 +108,7 @@ func H(parts ...[]byte) []byte {
 	return h.Sum(nil)
 }
 
-// kdf mirrors oneqtunel.kdf: HKDF-SHA256(salt=ck, info="tunsec-pq kdf"), n bytes of output.
+// kdf: HKDF-SHA256(salt=ck, info="tunsec-pq kdf"), n bytes of output.
 func kdf(ck, ikm []byte, n int) []byte {
 	r := hkdf.New(sha256.New, ikm, ck, []byte("tunsec-pq kdf"))
 	out := make([]byte, n)
@@ -151,7 +145,7 @@ type InitState struct {
 	idx   uint32
 }
 
-// InitCreate mirrors meshproto.init_create.
+// InitCreate builds an INIT message.
 func InitCreate(me *Identity, peerPub []byte, myIdx uint32, nowUs int64) ([]byte, *InitState, error) {
 	xr, kemr := splitPub(peerPub)
 	header := make([]byte, 21)
@@ -212,7 +206,7 @@ func InitCreate(me *Identity, peerPub []byte, myIdx uint32, nowUs int64) ([]byte
 	return msg, &InitState{ck: ck2, h: h, e: e, dk: dk, idx: myIdx}, nil
 }
 
-// InitConsume mirrors meshproto.init_consume. Returns (tsUs, ck, h, E, ek, senderIdx).
+// InitConsume verifies an INIT. Returns (tsUs, ck, h, E, ek, senderIdx).
 func InitConsume(me *Identity, peerPub, msg []byte) (int64, []byte, []byte, []byte, []byte, uint32, error) {
 	if len(msg) != initLen || msg[0] != mInit {
 		return 0, nil, nil, nil, nil, 0, ErrHandshake
@@ -266,7 +260,7 @@ func InitConsume(me *Identity, peerPub, msg []byte) (int64, []byte, []byte, []by
 	return int64(binary.BigEndian.Uint64(ts)), ck2, h, E, ek, senderIdx, nil
 }
 
-// RespCreate mirrors meshproto.resp_create. Returns (msg, sendKey, recvKey).
+// RespCreate builds a RESP. Returns (msg, sendKey, recvKey).
 func RespCreate(me *Identity, peerPub, ck, h, Ei, ekE []byte, myIdx, peerIdx uint32) ([]byte, []byte, []byte, error) {
 	xi, kemi := splitPub(peerPub)
 	header := make([]byte, 9)
@@ -320,10 +314,10 @@ func RespCreate(me *Identity, peerPub, ck, h, Ei, ekE []byte, myIdx, peerIdx uin
 		panic("bad RESP length")
 	}
 	t := kdf(ck2, nil, 64)
-	return msg, t[32:], t[:32], nil // (send_key, recv_key) = (t[32:], t[:32]), matching resp_create
+	return msg, t[32:], t[:32], nil // (send_key, recv_key) = (t[32:], t[:32])
 }
 
-// RespPeek mirrors meshproto.resp_peek: (senderIdx, receiverIdx) from an unauthenticated RESP.
+// RespPeek: (senderIdx, receiverIdx) from an unauthenticated RESP.
 func RespPeek(msg []byte) (uint32, uint32, bool) {
 	if len(msg) != respLen || msg[0] != mResp {
 		return 0, 0, false
@@ -331,7 +325,7 @@ func RespPeek(msg []byte) (uint32, uint32, bool) {
 	return binary.BigEndian.Uint32(msg[1:5]), binary.BigEndian.Uint32(msg[5:9]), true
 }
 
-// RespConsume mirrors meshproto.resp_consume. Returns (sendKey, recvKey, peerIdx).
+// RespConsume verifies a RESP. Returns (sendKey, recvKey, peerIdx).
 func RespConsume(me *Identity, st *InitState, msg []byte) ([]byte, []byte, uint32, error) {
 	if len(msg) != respLen || msg[0] != mResp {
 		return nil, nil, 0, ErrHandshake
@@ -381,10 +375,9 @@ func RespConsume(me *Identity, st *InitState, msg []byte) ([]byte, []byte, uint3
 	return t[:32], t[32:], peerIdx, nil
 }
 
-// --- transport: MSession, matching meshproto.MSession exactly (DATA/RLY framing, replay window). ---
+// --- transport: MSession (DATA/RLY framing, replay window). ---
 
-// replayWindowBits matches oneqtunel.ReplayWindow's default size=1024 (Python's arbitrary-precision
-// int holds the mask natively; Go needs an explicit word array for the same 1024-bit window).
+// replayWindowBits: size of the replay window, held in an explicit word array.
 const replayWindowBits = 1024
 const replayWindowWords = replayWindowBits / 64
 
@@ -404,7 +397,7 @@ func (w *ReplayWindow) setBit(d int64) {
 }
 
 // shiftLeft shifts the whole bit array left by n bits (n in [1, replayWindowBits)), discarding
-// bits shifted past the top — same effect as Python's `(self.bits << n) & self.mask`.
+// bits shifted past the top.
 func (w *ReplayWindow) shiftLeft(n int64) {
 	wordShift := int(n / 64)
 	bitShift := uint(n % 64)

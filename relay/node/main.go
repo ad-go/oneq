@@ -1,14 +1,10 @@
-// oneqnode: a minimal tunmesh-pq/v2 node (see crypto.go) with a real TAP interface, proving the
-// full data path — not just the handshake math verified in crypto_test.go, but actual Ethernet
-// frames (a real `ping`) flowing TAP -> encrypt -> transport -> decrypt -> TAP between instances.
-// Two modes: direct UDP P2P between exactly two instances (peer address and public key given on the
-// command line / a file — direct.go), or via a relay's /v1/relay WebSocket: relayclient.go logs in
-// and registers this node's key, and mesh.go discovers every other community member and keeps a
-// session per peer, routing frames by destination MAC — a real many-node mesh, not just a pair.
-// Both modes proactively renew a session before it expires and send keepalives (direct.go/mesh.go,
-// mirroring oneqtunel.py's Peer._tick): without this, a session stops working a few minutes in.
-// Still missing either way: NAT traversal/STUN client, roaming (the peer's address changing),
-// direct/relay fallback. See README.md.
+// oneqnode: a tunmesh-pq/v2 node (see crypto.go) with a TAP interface: Ethernet frames go TAP ->
+// encrypt -> transport -> decrypt -> TAP between instances. Two modes: direct UDP P2P between
+// exactly two instances (peer address and public key given on the command line / a file —
+// direct.go), or via a relay's /v1/relay WebSocket: relayclient.go logs in and registers this
+// node's key, and mesh.go discovers every other community member and keeps a session per peer,
+// routing frames by destination MAC. Both modes renew a session before it expires and send
+// keepalives (direct.go/mesh.go). No roaming (the peer's address changing). See README.md.
 package main
 
 import (
@@ -72,7 +68,7 @@ func main() {
 	peerPubFile := flag.String("peer-pub-file", "", "path to the peer's public key, its <key-file>.pub (direct mode)")
 
 	// via-relay mode (any number of peers)
-	relayURL := flag.String("relay-url", "", "one or more relay base URLs, space- or comma-separated, e.g. \"https://x.1q.ro https://y.1q.ro\" (enables relay mode instead of direct); fails over between them for login and every API call, mirroring oneqnode.py's Control")
+	relayURL := flag.String("relay-url", "", "one or more relay base URLs, space- or comma-separated, e.g. \"https://x.1q.ro https://y.1q.ro\" (enables relay mode instead of direct); fails over between them for login and every API call")
 	community := flag.String("community", "oneq", "community name (relay mode)")
 	user := flag.String("user", "", "relay account username (relay mode)")
 	passwordFile := flag.String("password-file", "", "file containing the relay account password (relay mode; never pass a password on the command line)")
@@ -88,7 +84,7 @@ func main() {
 	var routableNets stringSliceFlag
 	flag.Var(&routableNets, "routable-net", "a network this node could route (CIDR), told to relays before login; repeat for more than one (relay mode)")
 
-	manageNAT := flag.Bool("manage-nat", false, "apply real Linux iptables NAT/forwarding for this node's own exit-node/routed-network duties as the admin page's control push or the registry says they should be (relay mode, Linux only; see node/nat_linux.go). Off by default: a host already running its own gateway setup (e.g. the project's manual oneq-gateway script) should not have a second, independent ruleset appear just from upgrading the binary — this has to be turned on deliberately per host.")
+	manageNAT := flag.Bool("manage-nat", false, "apply real Linux iptables NAT/forwarding for this node's own exit-node/routed-network duties as the admin page's control push or the registry says they should be (relay mode, Linux only; see node/nat_linux.go). Off by default: a host already running its own gateway setup (e.g. a hand-installed gateway script) should not have a second, independent ruleset appear just from upgrading the binary — this has to be turned on deliberately per host.")
 
 	egress := flag.Bool("egress", false, "exit nodes with several uplinks: let members pick one, over HTTP on this node's mesh address (relay mode, Linux only; see egress.go)")
 	flag.IntVar(&egressPort, "egress-port", 8470, "TCP port of -egress on the mesh address")
@@ -124,7 +120,7 @@ func main() {
 		if ov, err := loadRelayOverride(overridePath); err != nil {
 			log.Printf("relay override file %s: %v (ignoring, using -relay-url)", overridePath, err)
 		} else if ov != nil {
-			log.Printf("using relay list from %s instead of -relay-url (set by a past control-channel push): %v", overridePath, ov)
+			log.Printf("using relay list from %s instead of -relay-url (set by a control-channel push): %v", overridePath, ov)
 			urls = ov
 		}
 		if *egress {
@@ -254,12 +250,12 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 	mux := newRelayMux(ws)
 
 	if tunCIDR == "" {
-		tunCIDR = reg.IP + "/24" // TODO: use the community's real prefix, not a hardcoded /24 — see README.md
+		tunCIDR = reg.IP + "/24" // TODO: use the community's real prefix, not a hardcoded /24
 	}
 	go runControlChannel(rc, me, community, myIDHex, user, strings.TrimSpace(string(pwBytes)), tlsCfg, manageNAT, relayOverridePath, ifname, tunCIDR)
 	mtu := reg.MTU
 	if mtu == 0 {
-		mtu = 1220 // a relay too old to report "mtu" in its registration response; meshdb's own default
+		mtu = 1220 // default when the registration response carries no "mtu"
 	}
 	myMAC, err := net.ParseMAC(reg.MAC)
 	if err != nil {
@@ -341,14 +337,9 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 	mn.dispatchLoop() // blocks forever
 }
 
-// keepPresence mirrors oneqnode.py's _registry_loop: the relay only considers a node "online"
-// (meshdb.set_presence, PRESENCE_TTL_MS = 90s) for as long as it keeps re-registering — a one-time
-// registration at startup goes stale after 90s and real peers then never initiate a handshake with
-// it, even though its own WebSocket connection is still perfectly healthy. register_every there is
-// 20s; this re-registers every 20s too, comfortably inside the 90s TTL. Found live: a Go node that
-// only ever registered once was invisible ("online": false) to real Python peers within two
-// minutes, despite being fully connected and meshing fine against another Go node (whose relay
-// doesn't enforce the same TTL, which is why none of this day's earlier Go-to-Go tests caught it).
+// keepPresence re-registers every 20s: the relay considers a node "online" (presence TTL 90s) only
+// for as long as it keeps re-registering, and peers do not initiate a handshake with an offline
+// node, however healthy its WebSocket connection is.
 func keepPresence(rc *relayClient, me *Identity, community, myIDHex, label string) {
 	for {
 		time.Sleep(20 * time.Second)
@@ -409,9 +400,8 @@ func freshPoP(rc *relayClient, me *Identity, community, myIDHex string) *popProo
 	return pop
 }
 
-// parseMACOrNil tolerates a relay that didn't report a MAC at all (older server, or a malformed
-// value) — the peer just never receives unicast traffic (addPeer only adds it to byMAC when the
-// MAC parses), not a crash.
+// parseMACOrNil tolerates a missing or malformed MAC — the peer just never receives unicast
+// traffic (addPeer only adds it to byMAC when the MAC parses), not a crash.
 func parseMACOrNil(s string) []byte {
 	mac, err := net.ParseMAC(s)
 	if err != nil {
@@ -438,16 +428,15 @@ func firstEndpoint(eps []string) string {
 	return eps[0]
 }
 
-// splitRelayURLs mirrors oneqconf.to_list's convention for -relay-url (node.conf's "relays = ..."
-// line): space- or comma-separated, matching oneqnode.py's Control, which fails over between them.
+// splitRelayURLs splits -relay-url (node.conf's "relays = ..." line): space- or comma-separated;
+// the node fails over between them.
 func splitRelayURLs(s string) []string {
 	s = strings.ReplaceAll(s, ",", " ")
 	return strings.Fields(s)
 }
 
 // relayHostname extracts the bare host (no scheme, no port) from a relay base URL, for NAT
-// classification (nat.go's classifyOwnNAT resolves and dials it directly, same as the real node's
-// nat_check CLI resolving the relay's own host).
+// classification (nat.go's classifyOwnNAT resolves and dials it directly).
 func relayHostname(relayURL string) (string, error) {
 	u, err := url.Parse(relayURL)
 	if err != nil {
@@ -482,21 +471,18 @@ func mustHexDecode(s string) []byte {
 	return b
 }
 
-// --- shared TAP setup: the real mesh is L2, over TAP, switching Ethernet frames, not routing IP
-// packets — see mesh.go's file header and node/README.md for why a TUN-based node can complete the
-// handshake with a real peer but can never actually exchange DATA with one. ---
+// --- shared TAP setup: the mesh is L2, over TAP, switching Ethernet frames, not routing IP
+// packets — see mesh.go's file header. ---
 
-// writeToTAP delivers a decrypted Ethernet frame to the TAP device. IFF_NO_PI means the kernel
-// never prepends anything (unlike IFF_VNET_HDR on a TUN device), so this is a plain write — every
-// DATA-packet delivery path (direct.go, mesh.go) goes through this one place anyway, so a
-// from-scratch low-level fix (should TAP ever need one) would too.
+// writeToTAP delivers a decrypted Ethernet frame to the TAP device (IFF_NO_PI: nothing is
+// prepended). Every DATA delivery path (direct.go, mesh.go) goes through it.
 func writeToTAP(dev *tapDevice, frame []byte) error {
 	_, err := dev.Write([][]byte{frame}, 0)
 	return err
 }
 
 // createAndConfigureTAP creates the TAP interface and assigns it the relay-allocated MAC and
-// address, mirroring oneqnode.py's Tap + configure_tap exactly (see tap_linux.go/tap_other.go).
+// address (see tap_linux.go/tap_other.go).
 func createAndConfigureTAP(ifname, mac, cidr string, mtu int) *tapDevice {
 	dev, err := createTAP(ifname, mtu)
 	if err != nil {

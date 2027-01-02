@@ -1,6 +1,6 @@
-// Rate limiting: a direct port of rendezvous_server.Bucket (token bucket) and oneqrelay.LoginGuard
-// (per-key brute-force lock-out with exponential backoff, 60s/120s/.../15min cap) — same constants
-// (RELAY_PPS=4000, RELAY_BPS=8MiB, LOGIN_MAX_FAILS=5, LOGIN_LOCK=60s), same formulas.
+// Rate limiting: a token bucket and a login guard (per-key brute-force lock-out with exponential
+// backoff, 60s up to a 15min cap). Relay limits: 4000 packets/s and 8 MiB/s per connection; login:
+// 5 failures, then 60s lock.
 package main
 
 import (
@@ -38,8 +38,8 @@ func (b *bucket) take(n float64) bool {
 	return false
 }
 
-// loginGuard mirrors LoginGuard exactly: failure() backs off 60s, 120s, 240s, ... capped at 900s;
-// success() clears the key; blocked() returns remaining lock seconds (0 if not locked).
+// loginGuard: failure() backs off 60s, 120s, 240s, ... capped at 900s; success() clears the key;
+// blocked() returns remaining lock seconds (0 if not locked).
 type loginGuard struct {
 	mu    sync.Mutex
 	state map[string]*guardEntry
@@ -105,7 +105,7 @@ func (g *loginGuard) success(keys ...string) {
 	}
 }
 
-// httpRateLimit mirrors check_rate: one bucket per client IP, 30 rps / burst 60.
+// httpRateLimit: one bucket per client IP, 30 rps / burst 60.
 type httpRateLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*bucket

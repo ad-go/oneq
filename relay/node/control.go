@@ -16,7 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// controlMsg mirrors the relay's control.go byte for byte — see that file for field meaning.
+// controlMsg has the same fields as the relay's control.go — see that file for their meaning.
 type controlMsg struct {
 	DeviceName *string  `json:"device_name,omitempty"`
 	Serial     *string  `json:"serial,omitempty"`
@@ -52,11 +52,9 @@ func runControlChannel(rc *relayClient, me *Identity, community, myIDHex, user, 
 			d.TLSClientConfig = tlsCfg
 			dialer = &d
 		}
-		// rc.token is read here without synchronization, same as the rest of relayclient.go's
-		// callers (do/login/rotate already mutate it from several concurrent goroutines with no
-		// mutex of their own — a pre-existing gap, not one this channel introduces; see
-		// relayclient.go). Worst case here is a stale token on one reconnect attempt, retried
-		// every 15s.
+		// rc.token is read without synchronization, like the other callers in relayclient.go
+		// (do/login/rotate mutate it from several goroutines with no mutex). Worst case here is a
+		// stale token on one reconnect attempt, retried every 15s.
 		header := http.Header{"Authorization": {"Bearer " + rc.token}}
 		ws, _, err := dialer.Dial(u, header)
 		if err != nil {
@@ -113,16 +111,12 @@ func applyControlMsg(msg *controlMsg, community, user, password string, tlsCfg *
 }
 
 // applyRelayURLs is the one risky push: a bad list strands the node (needs physical/console
-// access to recover). So it never touches the live, already-connected relayClient in place —
-// relayclient.go's own header already documents that this codebase deliberately leaves a
-// WebSocket drop to a process restart rather than an in-place mux hot-swap, and the same reasoning
-// applies even harder here, since rc is shared with several already-running goroutines
-// (discoverNewPeers, keepPresence, the periodic re-register loop) with no locking between them.
+// access to recover). So it never touches the live, connected relayClient: several goroutines
+// (discoverNewPeers, keepPresence, the periodic re-register loop) share it with no locking.
 // Instead: test-login the new list with a throwaway client first; only if that succeeds, persist
-// it to overridePath and exit non-zero so the service manager (systemd/supervisord, both
-// configured Restart=on-failure or autorestart=true on every real deployment) restarts the process,
-// which then picks up the override at the top of main(). A failed test-login changes nothing and
-// the node keeps running on its current relay(s).
+// it to overridePath and exit non-zero so the service manager (systemd Restart=on-failure,
+// supervisord autorestart=true) restarts the process, which picks up the override at the top of
+// main(). A failed test-login changes nothing and the node keeps running on its current relay(s).
 func applyRelayURLs(urls []string, community, user, password string, tlsCfg *tls.Config, overridePath string) {
 	log.Printf("control channel: testing pushed relay list before switching: %v", urls)
 	test, err := dialRelayClient(urls, community, user, password, tlsCfg)

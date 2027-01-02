@@ -1,9 +1,6 @@
-// Proof of possession, client side: answering a relay's challenge from PUT .../nodes/{nid}/challenge
-// so registration succeeds against a relay with -require-pop (every real deployment: oneqrelay.py's
-// own default is already true in practice, and the relay's z/x/y all run with it on). Mirrors
-// oneqpop.py's Prover.fresh()/answer from the holder's side — the relay-side math (pop.go) already
-// exists in this repo but only as the relay's half plus Python-only interop test vectors; this is the
-// first time a Go *node* actually answers a challenge instead of just verifying one.
+// Proof of possession, client side: answering a relay's challenge from
+// POST .../nodes/{nid}/challenge so registration succeeds against a relay with -require-pop. The
+// relay side is ../pop.go (protocol: ../../POP.md).
 package main
 
 import (
@@ -51,8 +48,8 @@ func popProof(r, nid, nonce []byte, exp int64) []byte {
 	return mac.Sum(nil)
 }
 
-// popChallenge is the body of a relay's POST .../nodes/{nid}/challenge response (the relay's
-// pop.go's popChallenge, and oneqpop.py's make_challenge, same field names on the wire).
+// popChallenge is the body of a relay's POST .../nodes/{nid}/challenge response (same field names
+// as popChallenge in the relay's pop.go).
 type popChallenge struct {
 	E     string `json:"e"`
 	CT    string `json:"ct"`
@@ -68,9 +65,9 @@ type popProofMsg struct {
 	Proof string `json:"proof"`
 }
 
-// answerChallenge mirrors oneqpop.py's Prover.answer: only the holder of the private key behind
-// `me.Pub` can decrypt a challenge addressed to it, so answering one proves possession without the
-// relay ever seeing (or needing) the private key itself.
+// answerChallenge: only the holder of the private key behind `me.Pub` can decrypt a challenge
+// addressed to it, so answering one proves possession without the relay ever seeing (or needing)
+// the private key itself.
 func answerChallenge(me *Identity, nid []byte, ch *popChallenge) (*popProofMsg, error) {
 	ePub, err := base64.StdEncoding.DecodeString(ch.E)
 	if err != nil {

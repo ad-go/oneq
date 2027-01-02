@@ -20,7 +20,7 @@ You need the oneq client installed on the same computer (it provides the connect
 * Opens oneq hosts by address (http://10.x.y.z/) or by member name (http://name.oneq/).
 * A switch gives the browser's proxy settings back at any time.
 * The proxy serves browsers only: other programs on the computer are refused by default.
-* No account, no tracking, no data leaves your computer; the extension talks only to 127.0.0.1.
+* No account, no tracking; the extension talks only to 127.0.0.1, plus GitHub for the optional update check.
 
 oneq is an educational project without an independent security audit.
 
@@ -35,6 +35,8 @@ Route requests for the user's oneq network (its private addresses and *.oneq nam
 | `nativeMessaging` | Talks to the oneq connection manager (`oneqclient native-host`) installed on the user's computer: it keeps the connection settings and starts and stops the local oneq proxy. Nothing is sent to any server. |
 | `alarms` | Wakes the background script every 30 seconds to refresh the status badge and keep the proxy settings in line with the running proxy. |
 | `http://127.0.0.1/*`, `http://localhost/*` | Reads the status page of the local proxy (`/status`). |
+| `downloads` | Saves an update package to the download folder, after its SHA-256 matched, when the user presses `Download`. |
+| `https://api.github.com/*`, `https://github.com/*`, `https://objects.githubusercontent.com/*`, `https://release-assets.githubusercontent.com/*` | The optional update check reads the project's latest GitHub release and downloads its package. |
 | `<all_urls>` (Firefox only) | Firefox lets `proxy.onRequest` act only on hosts the extension has permission for, and the oneq addresses are not known in advance. The listener returns "direct" for everything outside the oneq network and never reads page content. |
 
 No remote code is loaded; the content security policy allows scripts from the extension package only.

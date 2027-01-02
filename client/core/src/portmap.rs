@@ -1,6 +1,5 @@
 //! Automatic port mapping: ask the home router to forward a UDP port to this node, so that other nodes can reach it without hole
 //! punching. Three protocols, tried in this order: PCP (RFC 6887), NAT-PMP (RFC 6886), UPnP IGD (SSDP discovery, SOAP over HTTP).
-//! Same behaviour as `oneqportmap.py` (see its documentation).
 //!
 //! Safety of the UPnP part: an SSDP answer is trusted only from a private or link-local address, its LOCATION and the control URL
 //! must name that very address (a forged answer must not make the node talk to a third host), and every download is size-limited.

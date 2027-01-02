@@ -112,10 +112,3 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 set(ONEQ_CLIENT_EXE "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/oneqclient.exe" CACHE FILEPATH "oneqclient (runs the node as a Windows service)")
 set(WINTUN_DLL "${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/wintun/bin/amd64/wintun.dll" CACHE FILEPATH "Wintun driver DLL")
 install(FILES "${ONEQ_CLIENT_EXE}" "${WINTUN_DLL}" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
-
-# The relay (oneqrelay with its own Python 3.13 / OpenSSL 3.5, see client/relay/build-bundle.py --platform windows-x64) is installed next to
-# the executable as relay/; `oneqclient relay init|install` then sets it up. Skipped when the bundle has not been built.
-set(ONEQ_RELAY_BUNDLE "${CMAKE_CURRENT_SOURCE_DIR}/../../relay/dist/windows-x64" CACHE PATH "relay bundle (python/, site-packages/, relay/)")
-if(EXISTS "${ONEQ_RELAY_BUNDLE}/relay/oneqrelay.py")
-  install(DIRECTORY "${ONEQ_RELAY_BUNDLE}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/relay" COMPONENT Runtime)
-endif()

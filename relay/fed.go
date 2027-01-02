@@ -1,12 +1,8 @@
-// Federation between relay instances: mirrors oneqrelay.py's fed_link / _fed_relay_client /
-// verify_fed (same HMAC auth headers, same "hello" text handshake, same binary frame shape
-// [1-byte comm length][comm][dst 16][src 16][data]). One real simplification, clearly called out:
-// the Python relay looks up which single peer relay a remote node is attached to (reg.relay_at(),
-// backed by the shared SQLite registry all relays write to) and forwards only there; this prototype
-// has no shared registry between instances, so it floods every federation link instead and lets each
-// peer decide (deliver if the destination is locally connected, drop otherwise) — correct and still
-// loop-safe (a received federation frame is only ever delivered locally, never re-forwarded), just
-// more traffic between relays than the targeted original.
+// Federation between relay instances: HMAC auth headers, a "hello" text handshake, then binary
+// frames [1-byte comm length][comm][dst 16][src 16][data]. A frame for a node that is not local is
+// flooded on every federation link and each peer decides (deliver if the destination is connected
+// there, drop otherwise). This is loop-safe: a received federation frame is only ever delivered
+// locally, never re-forwarded.
 package main
 
 import (
@@ -26,19 +22,15 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// federation link keepalive: mirrors oneqrelay.py's aiohttp heartbeat=20.0 on both the server
-// (h_fed_relay) and client (_fed_relay_client) side. The Go port had no ping/pong at all, so an
-// idle link (no traffic queued between two relays for a while) just sat there until something on
-// the path — the dock1/dock2 nginx-proxy in front of x/y, or a home-router NAT table on the
-// Windows relay's side — timed the idle TCP connection out; seen live as "federation dial ..."
-// reconnects recurring every 35-70min on the Windows relay, for every peer, since install.
+// federation link keepalive, on both the accepting and the dialing side: without it an idle link is
+// dropped by whatever sits on the path (reverse proxy, NAT table).
 const (
 	fedPingInterval = 20 * time.Second
 	fedPongWait     = 45 * time.Second
 )
 
 // safeConn serializes writes to one federation link: it's written from this link's own keepalive
-// ticker and hello, and, concurrently, from every local h_relay session that needs to flood a frame
+// ticker and hello, and, concurrently, from every local relay session that floods a frame
 // onto it (main.go's handleRelay, via fedLinks.all()) — gorilla/websocket allows only one concurrent
 // writer per connection.
 type safeConn struct {
@@ -98,7 +90,7 @@ func (f *fedLinks) names() []string {
 	return out
 }
 
-// fedSignature mirrors meshdb.fed_signature: hmac_sha256(secret, "fed"+"origin|ts|method|path|bodyhash"), hex digest.
+// fedSignature: hmac_sha256(secret, "fed"+"origin|ts|method|path|bodyhash"), hex digest.
 func fedSignature(secret []byte, origin string, ts int64, method, path, bodyHashHex string) string {
 	msg := fmt.Sprintf("%s|%d|%s|%s|%s", origin, ts, method, path, bodyHashHex)
 	mac := hmac.New(sha256.New, secret)
@@ -125,7 +117,7 @@ func verifyFed(secret []byte, req *http.Request) (string, bool) {
 	return origin, true
 }
 
-// fedFrame builds the binary frame fed_link forwards: [len(comm)][comm][dst 16][src 16][data].
+// fedFrame builds the binary frame of a federation link: [len(comm)][comm][dst 16][src 16][data].
 func fedFrame(comm string, dst, src, data []byte) []byte {
 	cb := []byte(comm)
 	out := make([]byte, 0, 1+len(cb)+16+16+len(data))
@@ -153,9 +145,9 @@ func handleFedAccept(origin string, secret []byte, fl *fedLinks, reg *registry) 
 	}
 }
 
-// dialFed: outbound connection to a peer's /fed/v1/relay (mirrors _fed_relay_client, one attempt;
-// fedPeerManager retries with backoff). ctx being canceled closes the connection, ending the link
-// (used by RemovePeer to actually stop a link instead of just not reconnecting next time).
+// dialFed: one outbound connection to a peer's /fed/v1/relay (fedPeerManager retries with
+// backoff). ctx being canceled closes the connection, ending the link (used by RemovePeer to stop a
+// live link, not just its reconnects).
 func dialFed(ctx context.Context, peerURL, origin string, secret []byte, fl *fedLinks, reg *registry) error {
 	ts := time.Now().Unix()
 	emptyBodyHash := hex.EncodeToString(sha256.New().Sum(nil))
@@ -183,9 +175,9 @@ func dialFed(ctx context.Context, peerURL, origin string, secret []byte, fl *fed
 	return nil
 }
 
-// fedPeerManager tracks outbound federation links the admin page can add/remove at runtime
-// (oneqadmin.py's h_peer_add/h_peer_del), on top of the ones given on the command line at startup
-// (-origin's positional args, added here too so both kinds share one add/remove/backoff path).
+// fedPeerManager tracks outbound federation links the admin page can add/remove at runtime, on top
+// of the ones given on the command line at startup (positional args, added here too so both kinds
+// share one add/remove/backoff path).
 type fedPeerManager struct {
 	origin string
 	secret []byte
@@ -273,8 +265,8 @@ func (m *fedPeerManager) List() []fedPeerStatus {
 	return out
 }
 
-// runFedLink is both directions of the link, same as fed_link: send our hello, then read either the
-// peer's hello (register the link under its origin) or binary relay frames (deliver locally if we can).
+// runFedLink is both directions of the link: send our hello, then read either the peer's hello
+// (register the link under its origin) or binary relay frames (deliver locally if we can).
 func runFedLink(conn *safeConn, myOrigin, knownPeerOrigin string, fl *fedLinks, reg *registry) {
 	defer conn.Close()
 	conn.WriteJSON(map[string]string{"hello": myOrigin})

@@ -1,7 +1,7 @@
 #!/bin/sh
 # oneq gateway: members of the mesh (the community subnet) reach either a private network (default) or
 # the whole internet (NET=0.0.0.0/0, "exit node" mode) through this node, with NAT. Idempotent, both modes:
-# `oneq-gateway start|stop`. Works the same whether the node itself is the Go, Python or Rust implementation -
+# `oneq-gateway start|stop`. Works the same whether the node itself is the Go or Rust implementation -
 # this script only touches the host's own routing/netfilter, never the node process.
 #   LAN mode (default): only NET is forwarded; the mesh gets nothing else out of this node.
 #     Announce it to the members: oneqrelay admin route-add oneq 192.168.16.0/24 NODE   (members need accept_routes)

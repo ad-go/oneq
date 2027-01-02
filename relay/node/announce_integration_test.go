@@ -8,12 +8,10 @@ import (
 	"time"
 )
 
-// TestAnnounceAgainstRealRelay is the one test in this repo that actually runs a real Go node's
-// announce step against a real Go relay binary end to end over HTTP — not a mock, and not the
-// same-package pop.go math exercised against itself: a genuinely separate process and port,
-// exactly like node -> relay in production, just on localhost and plain HTTP. Confirms what a
-// unit test calling answerChallenge directly cannot: that announce.go's URLs, JSON field names and
-// status-code handling actually match nodes.go's handleAnnounce/handleChallenge on the wire.
+// TestAnnounceAgainstRealRelay runs the node's announce step against a relay binary end to end over
+// HTTP — a separate process and port, on localhost and plain HTTP. It confirms what calling
+// answerChallenge directly cannot: that announce.go's URLs, JSON field names and status-code handling
+// match nodes.go's handleAnnounce/handleChallenge on the wire.
 func TestAnnounceAgainstRealRelay(t *testing.T) {
 	dir := t.TempDir()
 	relayBin := filepath.Join(dir, "oneqrelay-test.exe")

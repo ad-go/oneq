@@ -12,7 +12,6 @@ usage:
   oneqclient service install|uninstall|start|stop|restart|status [options]   run the node in the background from boot
   oneqclient proxy --relay URL ... [--socks 127.0.0.1:1080] [--status 127.0.0.1:1081]   no TUN, no administrator: SOCKS5 proxy into the mesh (browser extension),
                                                                                               served to browsers only; --allow-process NAME adds a program, --allow-any-local opens it to every local program
-  oneqclient relay init|install|uninstall|start|stop|restart|status|run|admin|selftest [options]   the oneq relay (registry + relay + STUN) of this machine
   oneqclient native-host install|uninstall                                   the extension's connection manager (see: oneqclient native-host help)
   oneqclient ui [--port N] [--no-open]                                       local web interface (settings, status, export/import)
   oneqclient menubar [--open]                                                (macOS) status icon in the menu bar; --open also opens the settings page
@@ -36,7 +35,7 @@ options for `up`:
   --accept-routes       use the private networks the administrator routed through a gateway member (routes are installed on the TUN interface; off by default)
   --exit-node NAME      route all internet traffic through the named node (the administrator must have marked it as an exit node)
   exit-address [ID]     list the public addresses the exit node in use can send us out through; with ID, pick one
-  --no-update-check     do not check GitHub for a newer release (default: check at start and every 24 h; nothing is installed automatically)
+  --no-update-check     do not check git.1q.ro for a newer release (default: check at start and every 24 h; nothing is installed automatically)
   --force-relay         send everything through the relay
   --no-relay            direct UDP only
   --no-autostart        (service install) do not start at boot; start it with `service start`
@@ -280,27 +279,12 @@ async fn main() -> Result<()> {
             bail!("the menu-bar icon exists on macOS only (Windows: the oneq app's tray icon)")
         }
         "service" => service_cmd(args).await,
-        "relay" => relay_cmd(args),
         _ => {
             print!("{HELP}");
             Ok(())
         }
     }
 }
-
-const RELAY_HELP: &str = "oneqclient relay: the oneq relay (federated registry, relay and STUN service) runs on this machine from the bundled Python.
-  relay init --name HOST [--ip ADDR ...] [--port 8443] [--id NAME] [--no-admin]    one-time setup in the data directory: private CA and
-                                                                                   certificate, secrets, admin password + authenticator, relay.conf
-  relay install [--no-autostart] [--no-start] [--no-firewall]    register the background service (Windows service oneqrelay / launchd ro.1q.oneqrelay)
-                                                                 and open TCP PORT and UDP PORT..PORT+2 in the firewall (Windows)
-  relay start|stop|restart|status|uninstall                      control the service (uninstall also closes the firewall ports; data is kept)
-  --user                                                         macOS: no administrator rights: a LaunchAgent of this user (runs while logged in), data in ~/.config/oneq/relay
-  relay run                                                      run the relay in this terminal (no service)
-  relay admin community-add|user-add|user-passwd|user-disable|user-enable|user-del|node-del|list ...    manage communities and users
-  relay selftest [HOST [PORT]]                                   TLS, STUN and admin-login check of the running relay
-options: --home DIR (bundle: python/, site-packages/, relay/; default next to oneqclient), --data DIR (default: <service dir>/relay)
-Administrator rights are required for init/install/start/stop/uninstall.
-";
 
 const NATIVE_HELP: &str = "oneqclient native-host: the connection manager of the browser extension (Chrome, Brave, Edge, Firefox).
   native-host install [--extension-id ID]... [--only chrome,brave,edge,chromium,firefox]    register it for the browsers of this user
@@ -384,140 +368,6 @@ fn native_host_cmd(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
         _ => {
             print!("{NATIVE_HELP}");
-            Ok(())
-        }
-    }
-}
-
-fn relay_cmd(args: impl Iterator<Item = String>) -> Result<()> {
-    use oneq_core::relaysvc as r;
-    let mut home = None;
-    let mut data = None;
-    let mut rest: Vec<String> = Vec::new();
-    let mut it = args;
-    let sub = it.next().unwrap_or_else(|| "help".into());
-    let (mut autostart, mut start, mut fw) = (true, true, true);
-    let mut user = false;
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--home" => home = Some(std::path::PathBuf::from(it.next().context("--home needs a value")?)),
-            "--data" => data = Some(std::path::PathBuf::from(it.next().context("--data needs a value")?)),
-            "--no-autostart" => autostart = false,
-            "--no-start" => start = false,
-            "--no-firewall" => fw = false,
-            "--user" => user = true,
-            _ => rest.push(a),
-        }
-    }
-    // --user: no administrator rights (macOS: a LaunchAgent of this user, data in the user's configuration directory)
-    let data = data.or_else(|| user.then(|| oneq_core::svc::user_dir().join("relay")));
-    let l = r::Layout::new(home, data)?;
-    #[cfg(not(target_os = "macos"))]
-    let _ = user;
-    match sub.as_str() {
-        "init" => r::init(&l, &rest),
-        "run" => {
-            l.check_home()?;
-            let mut cmd = l.command::<std::ffi::OsString>(&["run".into(), "--config".into(), l.conf().into_os_string()]);
-            // Unix: become the relay (no wrapper left behind: a SIGTERM to this process must stop the relay itself, not orphan it)
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::CommandExt;
-                let e = cmd.exec();
-                bail!("cannot start the relay: {e}");
-            }
-            #[cfg(not(unix))]
-            {
-                let st = cmd.status()?;
-                if !st.success() {
-                    bail!("oneqrelay exited with {st}");
-                }
-                Ok(())
-            }
-        }
-        "admin" => r::passthrough(&l, "admin", &rest),
-        "selftest" => {
-            l.check_home()?;
-            let t = l.home.join("relay").join("relay-selftest.py");
-            let st = std::process::Command::new(l.python())
-                .arg("-s").arg(t).arg(&l.data).args(&rest)
-                .env("PYTHONPATH", l.site_packages()).env("PYTHONDONTWRITEBYTECODE", "1").env_remove("PYTHONHOME").status()?;
-            if !st.success() {
-                bail!("self-test failed");
-            }
-            Ok(())
-        }
-        #[cfg(windows)]
-        "run-service" => {
-            // called by the service control manager
-            oneq_core::relaysvc::winsvc::dispatch(l)
-        }
-        "install" => {
-            l.check_home()?;
-            if !l.conf().exists() {
-                bail!("{} not found: run `oneqclient relay init --name HOST` first", l.conf().display());
-            }
-            let exe = std::env::current_exe()?;
-            #[cfg(windows)]
-            {
-                if fw {
-                    r::firewall(l.port(), true)?;
-                }
-                r::winsvc::install(&exe, &l, autostart)?;
-                if start {
-                    r::winsvc::start()?;
-                }
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let _ = (&exe, fw, start);
-                r::launchd::install(&l, autostart, user)?;
-            }
-            #[cfg(not(any(windows, target_os = "macos")))]
-            {
-                let _ = (&exe, autostart, start, fw);
-                bail!("no service integration on this OS: use the Debian package (oneqrelay) or `oneqclient relay run`");
-            }
-            println!("relay service installed; data in {}", l.data.display());
-            Ok(())
-        }
-        "uninstall" | "start" | "stop" | "restart" | "status" => {
-            #[cfg(windows)]
-            {
-                use oneq_core::relaysvc::winsvc as w;
-                match sub.as_str() {
-                    "uninstall" => {
-                        w::uninstall()?;
-                        r::firewall(l.port(), false)?;
-                    }
-                    "start" => w::start()?,
-                    "stop" => w::stop()?,
-                    "restart" => {
-                        w::stop()?;
-                        w::start()?;
-                    }
-                    _ => {}
-                }
-                if sub != "uninstall" {
-                    println!("service oneqrelay: {:?}", w::state()?);
-                }
-            }
-            #[cfg(target_os = "macos")]
-            {
-                use oneq_core::relaysvc::launchd as m;
-                if sub == "uninstall" {
-                    m::uninstall(user)?;
-                } else {
-                    print!("{}", m::control(&sub, user)?);
-                }
-            }
-            #[cfg(not(any(windows, target_os = "macos")))]
-            bail!("not supported on this OS");
-            #[allow(unreachable_code)]
-            Ok(())
-        }
-        _ => {
-            print!("{RELAY_HELP}");
             Ok(())
         }
     }

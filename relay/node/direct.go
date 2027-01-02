@@ -1,9 +1,9 @@
-// direct.go: the two-instance direct-UDP mode's session, mirroring mesh.go's peerConn/meshNode but
-// for exactly one peer addressed implicitly by the transport (udpTransport is already bound to one
-// remote address) rather than by node id over a shared multiplexed connection. Session maintenance
-// (renewal before REJECT_AFTER, keepalives) is the same oneqtunel.py-mirroring logic as mesh.go's,
-// duplicated rather than shared since the two don't send the same way (tr.Send(msg) here, vs
-// mux.SendTo(id, msg) there) — see mesh.go's header for why that logic exists at all.
+// direct.go: the two-instance direct-UDP mode's session, like mesh.go's peerConn/meshNode but for
+// exactly one peer addressed implicitly by the transport (udpTransport is bound to one remote
+// address) rather than by node id over a shared multiplexed connection. Session maintenance
+// (renewal before REJECT_AFTER, keepalives) follows the same rules as mesh.go's, duplicated rather
+// than shared since the two send differently (tr.Send(msg) here, mux.SendTo(id, msg) there) — see
+// mesh.go's header for why it exists.
 package main
 
 import (

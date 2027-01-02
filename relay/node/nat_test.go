@@ -87,11 +87,8 @@ func TestCanPunch(t *testing.T) {
 	}
 }
 
-// fakeStunServer: a minimal three-socket STUN responder for a self-contained ClassifyNAT test —
-// the real wire format (xorAddress/stunBuild, shared with the live code under test) is already
-// proven compatible with the real oneqnat.py elsewhere (relay/stun_test.go, this project's
-// Go relay's STUN server); this just needs *a* correct responder to drive the classification
-// decision tree against, without spinning up the relay binary.
+// fakeStunServer: a minimal three-socket STUN responder, enough to drive ClassifyNAT's decision
+// tree without running the relay binary.
 type fakeStunServer struct {
 	main, alt, change *net.UDPConn
 }

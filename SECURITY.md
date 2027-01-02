@@ -28,4 +28,4 @@ Only the latest release receives fixes. A protocol change gets a new `LABEL` and
 
 * Never commit credentials, CA or signing keys, TOTP secrets, passwords or tokens. `.gitignore` blocks the usual names; check `git status` before every push.
 * A key that reached the git history must be treated as compromised and replaced, even if the commit is later removed.
-* Release signing keys belong in the CI secret store and are used only by the release workflow.
+* Release signing keys belong in the CI secret store.

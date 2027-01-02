@@ -1,26 +1,21 @@
 // control.go: a live, best-effort channel from the admin page to one connected node, for settings
 // that only make sense pushed to a specific running process rather than stored and picked up next
 // restart — the node's own identity override, whether it manages its own exit-node/gateway NAT
-// right now, and (the one with real blast radius) which relays/community it should use.
+// right now, and (the one with real blast radius) which relays it should use.
 //
-// Authentication is PoP (pop.go), the same proof node.go's freshPoP already produces for the
-// existing authenticated challenge endpoint (POST /v1/c/{comm}/nodes/{nid}/challenge) — not the
-// community bearer token alone, because that only proves "a member of this community", and one
-// account can own several nodes (the real "oneq" community's "admin" owns m, n, o, dock3, dev all
-// at once). The WS handshake also carries the bearer token (requireAuth, checked first, same as
-// every other authenticated endpoint) so a stolen PoP proof alone — HMAC'd by the relay's own
-// secret, never secret itself — still cannot open a channel without also having a valid community
-// login. The combination is the same two factors handlePutNode already requires, just for a
-// WebSocket instead of a POST.
+// Authentication is PoP (pop.go), the same proof used for the node challenge endpoint
+// (POST /v1/c/{comm}/nodes/{nid}/challenge) — not the community bearer token alone, because that
+// only proves "a member of this community", and one account can own several nodes. The WS
+// handshake also carries the bearer token (requireAuth, checked first) so a stolen PoP proof
+// alone — HMAC'd by the relay's own secret — cannot open a channel without also having a valid
+// community login.
 //
-// Delivery is fire-and-forget, matching the rest of this prototype (see nodes.go's handleAnnounce
-// doc comment): a push to a node that is not currently connected is simply not delivered — the
-// admin page is told so, and the operator can try again once it reconnects. There is no persisted
-// "pending config" retried on the node's behalf; unlike exit_node/routes (which ARE persisted in
-// the registry and so apply from scratch on this node's own next GET /v1/c/{comm}/nodes poll
-// anyway, control.go only matters for the two things that are not already in the registry:
-// pushing an immediate relay_urls/community change, and nudging the node to re-read its own
-// exit_node/routes state right now instead of waiting for its own poll interval.
+// Delivery is fire-and-forget: a push to a node that is not currently connected is not delivered —
+// the admin page is told so, and the operator can try again once it reconnects. There is no
+// persisted "pending config" retried on the node's behalf: exit_node/routes are persisted in the
+// registry and apply on the node's next GET /v1/c/{comm}/nodes poll anyway, so the channel only
+// matters for pushing an immediate relay_urls change and nudging the node to re-read its
+// exit_node/routes state without waiting for that poll.
 package main
 
 import (

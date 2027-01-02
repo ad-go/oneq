@@ -2,9 +2,7 @@
 // GET /v1/c/{comm}/relays, PUT/DELETE /v1/c/{comm}/relays/{nid}, PUT/DELETE /v1/c/{comm}/exit-node/{nid}.
 // Community-token authenticated (requireAuth); the mutating ones additionally need the community
 // account's role to be "admin" (requireCommAdmin) — a DIFFERENT admin than the admin page's
-// operator password, see auth.go. Mirrors oneqrelay.py's h_list_routes/h_put_route/h_del_route/
-// h_list_relays/h_put_relay/h_del_relay/h_put_exit_node/h_del_exit_node and meshdb.py's
-// set_route/del_route/grant_relay/revoke_relay/set_exit_node validation rules.
+// operator password, see auth.go.
 package main
 
 import (
@@ -28,8 +26,8 @@ const (
 
 var relayNatOK = map[string]bool{"open": true, "cone": true}
 
-// parseRouteKey mirrors Registry.parse_route_key: "a.b.c.d_len" (as used in the URL and route
-// IDs) -> its canonical "a.b.c.d/len" form, requiring the network address (no host bits set).
+// parseRouteKey: "a.b.c.d_len" (as used in the URL and route IDs) -> its canonical "a.b.c.d/len"
+// form, requiring the network address (no host bits set).
 func parseRouteKey(key string) (string, *regErr) {
 	cidr := strings.Replace(key, "_", "/", 1)
 	ip, ipnet, err := net.ParseCIDR(cidr)
@@ -52,9 +50,8 @@ func broadcastOf(ipnet *net.IPNet) net.IP {
 	return out
 }
 
-// isUnroutableIPv4 mirrors the loopback/multicast/link-local/unspecified/reserved checks set_route
-// runs on a network's first and last address (an approximation of Python ipaddress's is_reserved,
-// which also covers the IANA Class E block and a few other special-purpose ranges).
+// isUnroutableIPv4: loopback/multicast/link-local/unspecified/reserved, checked on a network's
+// first and last address when a route is set.
 func isUnroutableIPv4(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() ||
 		ip.Equal(net.IPv4bcast) || ip[0] >= 240 // 240.0.0.0/4: Class E, reserved

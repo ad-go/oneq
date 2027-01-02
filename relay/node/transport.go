@@ -1,5 +1,5 @@
 // transport abstracts "send a protocol message to the peer" / "receive the next one from it" over
-// a raw UDP socket (direct P2P, main.go's original two-node mode): the handshake and the TUN<->wire
+// a raw UDP socket (direct P2P mode): the handshake and the TUN<->wire
 // pumps for that mode work against this interface. Relay mode supports multiple peers and is
 // many-to-one over a single WebSocket instead of one-peer-per-socket, so it gets its own
 // multiplexer, relayMux, rather than forcing the single-peer Send/Recv shape.
@@ -20,9 +20,8 @@ type transport interface {
 	Close() error
 }
 
-// --- direct UDP: handshake messages (INIT/RESP) are fragmented on the wire (fragment.go),
-// matching the real Python node, which always does — both are bigger than maxDgram (1200B). DATA
-// packets are sent as a single datagram, never fragmented, in Python or here. ---
+// --- direct UDP: handshake messages (INIT/RESP) are fragmented on the wire (fragment.go), both
+// being bigger than maxDgram (1200B). DATA packets are sent as a single datagram. ---
 
 type udpTransport struct {
 	conn   *net.UDPConn
@@ -76,7 +75,7 @@ func (t *udpTransport) Close() error { return t.conn.Close() }
 
 // --- via relay: GET /v1/relay?comm=X&node=HEX32 (WebSocket), binary frames are
 // dst_node_id(16) + payload outbound, src_node_id(16) + payload inbound — see relay/main.go's
-// handleRelay and server/oneqrelay.py's h_relay/route for the server side of this framing.
+// handleRelay for the server side of this framing.
 //
 // relayMux multiplexes that one WebSocket across every peer this node talks to: writes carry the
 // destination peer's id and are serialized (gorilla/websocket forbids concurrent writers), reads

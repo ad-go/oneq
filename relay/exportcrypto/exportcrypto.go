@@ -1,5 +1,6 @@
 // Package exportcrypto encrypts a node's client-install settings for the admin page's "download"
-// button: AES-256-GCM with a key derived from an operator-chosen passphrase via Argon2id (Argon2id, 64 MiB and 3 passes). The envelope is self-contained (salt, derivation
+// button: AES-256-GCM with a key derived from an operator-chosen passphrase via Argon2id (64 MiB,
+// 3 passes). The envelope is self-contained (salt, derivation
 // cost, nonce and ciphertext all travel together) so decrypt-export/main.go needs only the
 // passphrase, not anything else from the relay.
 package exportcrypto

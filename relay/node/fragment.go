@@ -1,11 +1,7 @@
-// Fragmentation of handshake messages (INIT/RESP) for direct UDP mode, mirroring oneqtunel.py's
-// fragment()/Reassembler exactly (wire format: FRAG_HDR ">BIBB" = type(0x15) + msg_id(u32 BE) +
-// idx(u8) + total(u8), then up to FRAG_PAYLOAD bytes of the chunk). INIT (2349B) and RESP (2233B)
-// are both bigger than MAX_DGRAM (1200B), so the real Python node ALWAYS fragments them on the
-// wire — a direct-mode Go node that sent them as one raw UDP datagram could not actually
-// interoperate with a real Python node over UDP, only internally between two Go instances (the
-// crypto itself is still byte-compatible, see crypto_test.go — this is a framing concern, not a
-// crypto one). DATA packets are never fragmented, in Python or here.
+// Fragmentation of handshake messages (INIT/RESP). Wire format: header ">BIBB" = type(0x15) +
+// msg_id(u32 BE) + idx(u8) + total(u8), then up to fragPayload bytes of the chunk. INIT (2349B) and
+// RESP (2233B) are both bigger than maxDgram (1200B), so they are always fragmented. DATA packets
+// are never fragmented.
 package main
 
 import (
@@ -26,10 +22,8 @@ const (
 
 var errTooLargeToFragment = errors.New("message too large to fragment")
 
-// Fragment splits a handshake message into datagrams of at most maxDgram bytes, mirroring
-// oneqtunel.fragment. Returns a single all-in-one-chunk datagram for anything that already fits
-// (mirrors the "or [b'']" fallback in Python, which still wraps even an empty message in one FRAG
-// datagram — never happens for INIT/RESP in practice, kept for fidelity).
+// Fragment splits a handshake message into datagrams of at most maxDgram bytes. A message that
+// fits, even an empty one, is still wrapped in one FRAG datagram.
 func Fragment(msg []byte) ([][]byte, error) {
 	msgID := rand.Uint32()
 	var chunks [][]byte
@@ -70,9 +64,9 @@ type reassemblyEntry struct {
 	nbytes  int
 }
 
-// Reassembler mirrors oneqtunel.Reassembler: bounded reassembly (TTL, entry count, per-source
-// entry count, total bytes) against a peer that could otherwise exhaust memory with bogus
-// fragments — this is attacker-reachable (handshake fragments arrive before any session exists).
+// Reassembler does bounded reassembly (TTL, entry count, per-source entry count, total bytes)
+// against a peer that could otherwise exhaust memory with bogus fragments — this is
+// attacker-reachable (handshake fragments arrive before any session exists).
 type Reassembler struct {
 	ttl        time.Duration
 	maxEntries int

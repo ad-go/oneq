@@ -389,7 +389,7 @@ pub fn restrict(p: &Path) -> Result<()> {
     Ok(())
 }
 
-// ------------------------------------------------------------------ macOS (launchd), not tested: no Mac available
+// ------------------------------------------------------------------ macOS (launchd)
 #[cfg(target_os = "macos")]
 pub mod launchd {
     use super::*;

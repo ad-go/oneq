@@ -30,7 +30,7 @@ class Settings {
   bool autoStart = false;
   /// Android: serve SOCKS5 to the devices on this phone's hotspot (stays on this device, not exported)
   bool socksEnabled = false;
-  /// check GitHub for a newer release (default yes)
+  /// check git.1q.ro for a newer release (default yes)
   bool updateCheck = true;
 
   List<String> get relayList => relays.split(RegExp(r'[\s,]+')).where((s) => s.isNotEmpty).toList();

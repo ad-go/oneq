@@ -1,15 +1,6 @@
-// Prototype: the core of oneqrelay reimplemented in Go — the relay datagram loop (see
-// server/oneqrelay.py h_relay/route), the node registry (join_node's IP/MAC allocation, verified
-// byte-identical to meshdb.py), login/bearer-token auth (wire-compatible with meshdb.py's
-// make_token/parse_token/hash_password), TOTP (wire-compatible with oneqtotp.py), rate limiting
-// (ports rendezvous_server.Bucket and oneqrelay.LoginGuard), federation between relay instances
-// including runtime peer add/remove from the admin page (oneqrelay.py's fed_link/verify_fed,
-// fed.go's fedPeerManager), STUN (oneqnat.py's StunServer, RFC 5389+5780), routes/relay-delegation/
-// exit-node (routes.go), proof of possession (pop.go), and an admin page with community/user CRUD
-// (admin.go) alongside the public /v1/... API's own routes/relay/exit-node endpoints (community-
-// token authenticated, requireCommAdmin — see auth.go). See each file's header for exactly what it
-// covers and what's still a known gap (NAT reachability probing, update checking, the admin page's
-// own HTML forms for routes/relay/exit-node, federation routing instead of flooding).
+// oneqrelay: the relay datagram loop, the node registry, login/bearer-token auth, TOTP, rate
+// limiting, federation and registry replication, STUN, routes/relay delegation/exit nodes
+// (routes.go), proof of possession (pop.go) and the /admin page (admin.go). See each file's header.
 package main
 
 import (
@@ -72,7 +63,7 @@ func (r *registry) listComm(comm string) []string {
 	return out
 }
 
-// mirrors oneqrelay.py h_relay: GET /v1/relay?comm=X&node=HEX32 (32 hex chars = 16-byte node id)
+// GET /v1/relay?comm=X&node=HEX32 (32 hex chars = 16-byte node id)
 func handleRelay(reg *registry, fl *fedLinks, auth *authStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm := req.URL.Query().Get("comm")
@@ -82,7 +73,7 @@ func handleRelay(reg *registry, fl *fedLinks, auth *authStore) http.HandlerFunc 
 			http.Error(w, "bad comm/node", http.StatusBadRequest)
 			return
 		}
-		// mirrors oneqrelay.py h_relay's claims(request, comm): a valid bearer token for this community.
+		// a valid bearer token for this community is required.
 		bearer := req.Header.Get("Authorization")
 		if !strings.HasPrefix(bearer, "Bearer ") {
 			http.Error(w, "invalid or expired token", http.StatusUnauthorized)
@@ -126,7 +117,7 @@ func handleRelay(reg *registry, fl *fedLinks, auth *authStore) http.HandlerFunc 
 				continue
 			}
 			if !pps.take(1) || !bps.take(float64(len(data))) {
-				continue // over the per-connection packet/byte rate: drop, same as RELAY_PPS/RELAY_BPS
+				continue // over the per-connection packet/byte rate: drop
 			}
 			dst := data[:16]
 			dstKey := comm + "/" + hex.EncodeToString(dst)
@@ -152,7 +143,7 @@ func main() {
 	addr := flag.String("addr", ":8088", "listen address")
 	origin := flag.String("origin", "", "this relay's federation name, e.g. x (required to accept/dial federation links)")
 	secretHex := flag.String("secret-hex", "", "64 hex chars shared with federation peers (overrides the persisted one in the database — use the same value on every federated instance). Never pass a real secret this way: it is visible in the process list; use -secret-file instead for anything but a quick local test.")
-	secretFile := flag.String("secret-file", "", "file containing the federation secret, base64 (oneqrelay.py's load_secret format — mode 600, at least 24 bytes decoded); takes precedence over -secret-hex")
+	secretFile := flag.String("secret-file", "", "file containing the federation secret, base64 (mode 600, at least 24 bytes decoded); takes precedence over -secret-hex")
 	dbPath := flag.String("db", "oneqrelay.db", "SQLite database file (created if missing)")
 	masterKeyFile := flag.String("master-key-file", "master.key", "AES-256 key (base64, 0600) that encrypts sensitive values at rest, e.g. the federation secret; generated on first run")
 	community := flag.String("community", "oneq/10.10.0.0/24", "comm/subnet to ensure exists at startup, e.g. oneq/10.10.0.0/24")
@@ -161,9 +152,9 @@ func main() {
 	flag.StringVar(&adminUser, "admin-user", "admin", "user name asked at the /admin login, with the password")
 	flag.StringVar(&downloadURL, "download-url", "https://apt.1q.ro/download/", "where /admin -> Downloads points for the installers (empty: no Downloads button)")
 	adminPassword := flag.String("admin-password", "", "enables the admin page at /admin/ (empty = disabled). Never pass a real password this way; use -admin-password-file instead for anything but a quick local test.")
-	adminPasswordFile := flag.String("admin-password-file", "", "file containing the admin page password, one line (oneqrelay.py's load_admin_password format: mode 600, at least 12 chars); takes precedence over -admin-password")
+	adminPasswordFile := flag.String("admin-password-file", "", "file containing the admin page password, one line (mode 600, at least 12 chars); takes precedence over -admin-password")
 	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional). Never pass a real secret this way; use -admin-totp-file instead.")
-	adminTotpFile := flag.String("admin-totp-file", "", "oneqtotp.py's TotpStore JSON file ({\"secret\":...}); only the secret field is used here (recovery codes and persisted replay protection aren't ported, see totp.go). Takes precedence over -admin-totp-secret.")
+	adminTotpFile := flag.String("admin-totp-file", "", "JSON file ({\"secret\":...}) with the base32 TOTP secret of the admin login, created if missing; only the secret field is used. Takes precedence over -admin-totp-secret.")
 	adminApprovers := flag.String("admin-approvers", "", "community/user accounts, comma separated, whose connected oneq clients may confirm a login to /admin (no password, no code). Anyone holding one of these account passwords can enroll a device that approves.")
 	trustedProxy := flag.String("trusted-proxy", "", "addresses or CIDR networks of reverse proxies, comma separated, whose X-Forwarded-For names the client of an admin approval request (loopback is always trusted)")
 	requirePoP := flag.Bool("require-pop", false, "every node registration must prove possession of its private key (pop.go)")
@@ -222,7 +213,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	var secret []byte
 	switch {
 	case *secretFile != "":
-		secret, err = loadSecretFile(*secretFile) // base64, matching oneqrelay.py's load_secret
+		secret, err = loadSecretFile(*secretFile) // base64
 		if err != nil {
 			log.Fatalf("-secret-file: %v", err)
 		}
@@ -403,7 +394,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		log.Printf("admin page enabled at /admin/ (TOTP %v)", adminTotpResolved != "")
 	}
 
-	log.Printf("oneqrelay prototype listening on %s origin=%q fed-peers=%v (relay + node registry + auth + federation, see file header for scope)",
+	log.Printf("oneqrelay listening on %s origin=%q fed-peers=%v",
 		*addr, *origin, fedPeers)
 	if *tlsCert != "" && *tlsKey != "" {
 		srv := &http.Server{Addr: *addr, Handler: mux, TLSConfig: pqTLSConfig()}

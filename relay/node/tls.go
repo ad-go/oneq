@@ -1,9 +1,8 @@
-// Post-quantum-only TLS, client side — mirrors relay/tls.go (duplicated, not imported: these
-// are two separate main packages) and server/pqtls.py's client_context: TLS 1.3 only, a single
-// key-exchange group (hybrid X25519 + ML-KEM-768). Used for both the HTTP calls (relayclient.go)
-// and the WebSocket data-plane connection (main.go's runRelayMode) whenever the relay URL is
-// https/wss — plain http/ws is unaffected. See relay/tls.go's header for the interop note and
-// the cipher-suite caveat (same here).
+// Post-quantum-only TLS, client side — same settings as relay/tls.go (duplicated, not imported:
+// these are two separate main packages): TLS 1.3 only, a single key-exchange group (hybrid
+// X25519 + ML-KEM-768). Used for both the HTTP calls (relayclient.go) and the WebSocket data-plane
+// connection (main.go's runRelayMode) whenever the relay URL is https/wss — plain http/ws is
+// unaffected.
 package main
 
 import (
@@ -22,9 +21,8 @@ func pqTLSConfig() *tls.Config {
 }
 
 // relayTLSConfig builds the PQ-only TLS config used for both the relay's HTTP API and its
-// WebSocket data plane. caFile, if given, pins trust to that one CA (the project's own private CA
-// for a real deployment, or a throwaway test CA) instead of the system root store — matching how
-// the project's other TLS clients are pointed at `oneq-ca/ca.crt`.
+// WebSocket data plane. caFile, if given, pins trust to that one CA (a private CA, or a test CA)
+// instead of the system root store.
 func relayTLSConfig(caFile string) (*tls.Config, error) {
 	cfg := pqTLSConfig()
 	if caFile == "" {

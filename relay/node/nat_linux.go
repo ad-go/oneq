@@ -2,15 +2,11 @@
 
 // nat_linux.go: real NAT/forwarding enactment for this node's own exit-node/gateway duties, gated
 // behind -manage-nat (see control.go). Deliberately minimal and generic rather than per-destination:
-// one MASQUERADE rule for the whole mesh subnet (no -o, so the kernel's own routing table picks the
+// one MASQUERADE rule for the whole mesh subnet (no -o, so the kernel's routing table picks the
 // real egress interface — correct for both "exit to the internet" and "route to a specific LAN",
-// since the only difference between them is which interface that routing decision lands on) plus
-// two FORWARD rules for the mesh TUN interface. This mirrors the project's existing manual
-// oneq-gateway script (deployed by hand on m and dev — see the project's own handoff notes) closely
-// enough that the two can coexist: both add ACCEPT/MASQUERADE rules, which are additive, not
-// mutually exclusive, so a host already running that script gains a second, redundant-but-harmless
-// set of rules if an operator also turns -manage-nat on there — not something this code does on its
-// own, since the flag defaults off.
+// since the only difference is which interface that routing decision lands on) plus two FORWARD
+// rules for the mesh interface. The rules are additive, so they can coexist with a gateway script
+// set up by hand on the same host; the flag defaults off.
 //
 // Every managed rule carries the comment "oneq-managed" so applyNAT can find (and only ever touch)
 // its own rules — idempotent: checked with -C before -A, and never touches a rule it didn't add.
@@ -53,7 +49,7 @@ func applyNAT(desired bool, ifname, tunCIDR string) error {
 	}
 
 	if !desired {
-		// leave ip_forward on if something else on the host (the manual oneq-gateway script, or
+		// leave ip_forward on if something else on the host (a manual gateway script or
 		// another service) may also depend on it — only this process's own rules are ours to drop.
 		return nil
 	}
