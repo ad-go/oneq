@@ -30,7 +30,7 @@ class UpdateBanner extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Expanded(child: Text('Version ${i.latest} is available (you have ${i.current}).', style: TextStyle(color: cs.onSecondaryContainer))),
-            IconButton(tooltip: 'Dismiss', visualDensity: VisualDensity.compact, icon: const Icon(Icons.close, size: 18), onPressed: c.dismissUpdate),
+            IconButton(tooltip: 'Dismiss', visualDensity: VisualDensity.compact, icon: const Icon(Icons.close_rounded, size: 18), onPressed: c.dismissUpdate),
           ]),
           Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
             TextButton(onPressed: c.updateBusy ? null : c.downloadUpdate, child: const Text('Download')),

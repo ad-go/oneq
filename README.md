@@ -1,17 +1,17 @@
 # oneq
 
-Rețea mesh VPN (Ethernet virtual) cu schimb de chei post-cuantic (X25519 + ML-KEM-768). Nodurile se conectează direct între ele sau, dacă nu se poate, prin releu; releele
-nu pot citi traficul. Proiect educațional, **fără audit criptografic independent**.
+A mesh VPN network (virtual Ethernet) with post-quantum key exchange (X25519 + ML-KEM-768). Nodes connect to each other directly or, where that is not possible,
+through a relay; relays cannot read the traffic. Educational project, **with no independent cryptographic audit**.
 
-**[Manualul de instalare și configurare](docs/manual.md)** · [Descărcări](https://apt.1q.ro/download/)
+**[Installation and setup manual](docs/manual.md)** · [Downloads](https://apt.1q.ro/download/)
 
-| Director | Conținut |
+| Directory | Contents |
 |---|---|
-| `relay/` | releul `oneqrelay` și pagina `/admin` ([README](relay/README.md)) |
-| `relay/node/` | nodul Linux `oneqnode` ([README](relay/node/README.md)) |
-| `client/` | clientul `oneqclient` (Rust), aplicația Flutter, extensia de browser ([README](client/README.md)) |
-| `packaging/` | pachetele Debian și directorul de descărcări |
-| `build/` | locul în care se adună pachetele construite ([README](build/README.md)) |
-| `deploy/` | gateway / exit node și certificate TLS |
+| `relay/` | the `oneqrelay` relay and the `/admin` page ([README](relay/README.md)) |
+| `relay/node/` | the `oneqnode` Linux node ([README](relay/node/README.md)) |
+| `client/` | the `oneqclient` client (Rust), the Flutter app, the browser extension ([README](client/README.md)) |
+| `packaging/` | the Debian packages and the downloads directory |
+| `build/` | where the built packages are collected ([README](build/README.md)) |
+| `deploy/` | gateway / exit node and TLS certificates |
 
-Documentație tehnică: [ARCHITECTURE.md](ARCHITECTURE.md), [NAT.md](NAT.md), [POP.md](POP.md), [SECURITY.md](SECURITY.md). Licență: [Apache-2.0](LICENSE).
+Technical documentation: [ARCHITECTURE.md](ARCHITECTURE.md), [NAT.md](NAT.md), [POP.md](POP.md), [SECURITY.md](SECURITY.md). Licence: [Apache-2.0](LICENSE).

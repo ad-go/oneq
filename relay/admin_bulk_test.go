@@ -65,4 +65,37 @@ func TestBulkUsersForAdministratorsOnly(t *testing.T) {
 			t.Fatalf("%s cannot log in with the returned password", u.User)
 		}
 	}
+
+	// with nodes: one reservation each, under the account's number, with its own address
+	must(t, store.AddReservation("main", Reservation{Name: "lap-001", Owner: "ana", IP: "10.9.9.9"}))
+	code, out = call(of("ana"), "main", `{"prefix":"st-","count":2,"nodes":true,"node_prefix":"lap-"}`)
+	got.Users = nil
+	if code != 200 || json.Unmarshal([]byte(out), &got) != nil || len(got.Users) != 2 ||
+		got.Users[0].User != "st-002" || got.Users[0].Node != "lap-002" || got.Users[1].Node != "lap-003" || got.Users[0].IP == got.Users[1].IP {
+		t.Fatalf("bulk with nodes: %d %s", code, out)
+	}
+	if r, _ := store.GetReservation("main", "lap-002"); r == nil || r.Owner != "st-002" || r.IP != got.Users[0].IP {
+		t.Fatalf("reservation: %+v", r)
+	}
+	if code, out = call(of("ana"), "main", `{"prefix":"no-","count":1,"nodes":true,"max_nodes":0}`); code != 400 {
+		t.Fatalf("a node for an account that may have none: %d %s", code, out)
+	}
+
+	// many nodes for one account: numbered past the taken names, within the account's quota
+	mux.HandleFunc("POST /admin/api/c/{comm}/reservations/bulk", requireScoped(cfg, nil, handleAdminNodeBulk(store)))
+	nodes := func(body string) (int, string) {
+		req := httptest.NewRequest("POST", "https://relay.example.org/admin/api/c/main/reservations/bulk", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+of("ana"))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w.Code, w.Body.String()
+	}
+	code, out = nodes(`{"prefix":"lap-","count":2,"owner":"bob"}`)
+	var made struct{ Nodes []Reservation }
+	if code != 200 || json.Unmarshal([]byte(out), &made) != nil || len(made.Nodes) != 2 || made.Nodes[0].Name != "lap-004" || made.Nodes[0].Owner != "bob" {
+		t.Fatalf("bulk nodes: %d %s", code, out)
+	}
+	if code, out = nodes(`{"prefix":"x-","count":4,"owner":"bob"}`); code != 409 {
+		t.Fatalf("more nodes than the account may have: %d %s", code, out)
+	}
 }

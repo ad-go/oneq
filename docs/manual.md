@@ -1,24 +1,24 @@
-# oneq: manual de instalare și configurare
+# oneq: installation and setup manual
 
-oneq este o rețea privată (mesh VPN, Ethernet virtual) cu schimb de chei post-cuantic. Are trei componente:
+oneq is a private network (mesh VPN, virtual Ethernet) with post-quantum key exchange. It has three components:
 
-| Componentă | Program | Rol |
+| Component | Program | Role |
 |---|---|---|
-| Releu | `oneqrelay` | ține registrul (comunități, useri, noduri), releează traficul când nodurile nu se pot atinge direct, oferă pagina `/admin` |
-| Client | `oneqclient` + aplicația oneq | un dispozitiv din rețea (Windows, macOS, Linux, Android) |
-| Nod | `oneqnode` | nod Linux pe interfață TAP, pentru servere și gateway-uri |
+| Relay | `oneqrelay` | keeps the registry (communities, users, nodes), relays traffic when nodes cannot reach each other directly, serves the `/admin` page |
+| Client | `oneqclient` + the oneq app | a device in the network (Windows, macOS, Linux, Android) |
+| Node | `oneqnode` | a Linux node on a TAP interface, for servers and gateways |
 
-O **comunitate** este o rețea: are un subnet și userii ei. Un **user** are o parolă cu care își conectează dispozitivele.
+A **community** is a network: it has a subnet and its own users. A **user** has a password with which they connect their devices.
 
-Ordinea de instalare: releu → comunitate și useri → clienți.
+Installation order: relay → community and users → clients.
 
-## 1. Descărcare
+## 1. Download
 
-Toate pachetele sunt la `https://apt.1q.ro/download/` și în `/admin`, butonul **Downloads**. Verifică sumele cu `SHA256SUMS` din același loc:
+All packages are at `https://apt.1q.ro/download/` and in `/admin`, under the **Downloads** button. Check them against `SHA256SUMS` from the same place:
 
     sha256sum -c SHA256SUMS --ignore-missing
 
-Pe Debian 13 poți folosi depozitul apt:
+On Debian 13 you can use the apt repository:
 
 ```bash
 sudo apt-get install -y curl ca-certificates gpg
@@ -35,27 +35,27 @@ EOF
 sudo apt-get update
 ```
 
-Programele nu sunt semnate cu certificate Microsoft sau Apple.
+The programs are not signed with Microsoft or Apple certificates.
 
-## 2. Releul
+## 2. The relay
 
-### 2.1 Ce îți trebuie
+### 2.1 What you need
 
-- o mașină accesibilă de clienți, cu un nume DNS (`relay.example.org`);
-- HTTPS: fie certificatul dat direct releului (`-tls-cert`, `-tls-key`), fie un proxy TLS în față;
-- porturile UDP pentru STUN (`-stun-port N` folosește N, N+1, N+2) dacă vrei conexiuni directe între noduri.
+- a machine the clients can reach, with a DNS name (`relay.example.org`);
+- HTTPS: either the certificate given directly to the relay (`-tls-cert`, `-tls-key`), or a TLS proxy in front;
+- the UDP ports for STUN (`-stun-port N` uses N, N+1, N+2) if you want direct connections between nodes.
 
-Cu `-tls-cert` releul acceptă numai TLS 1.3 cu X25519MLKEM768.
+With `-tls-cert` the relay accepts only TLS 1.3 with X25519MLKEM768.
 
-### 2.2 Secretele
+### 2.2 Secrets
 
 ```bash
 sudo install -d -m 700 /etc/oneq
-sudo sh -c 'umask 077; openssl rand -base64 24 > /etc/oneq/admin.pw'        # parola administratorului de releu (minim 12 caractere)
-sudo sh -c 'umask 077; openssl rand -base64 32 > /etc/oneq/federation.key'  # numai pentru federație; același fișier pe toate releele
+sudo sh -c 'umask 077; openssl rand -base64 24 > /etc/oneq/admin.pw'        # relay administrator password (at least 12 characters)
+sudo sh -c 'umask 077; openssl rand -base64 32 > /etc/oneq/federation.key'  # federation only; the same file on all relays
 ```
 
-Fișierele trebuie să aibă modul 600.
+The files must have mode 600.
 
 ### 2.3 Linux (Debian 13)
 
@@ -68,16 +68,16 @@ sudo systemctl enable --now oneqrelay
 journalctl -u oneqrelay -f
 ```
 
-Baza de date și cheia ei sunt în `/var/lib/oneq/relay`. Fă-le copie de siguranță împreună.
+The database and its key are in `/var/lib/oneq/relay`. Back them up together.
 
 ### 2.4 Windows
 
-Din PowerShell ca administrator, cu `oneqrelay-windows-amd64.exe` copiat ca `C:\Program Files\oneqrelay\oneqrelay.exe`:
+From PowerShell as administrator, with `oneqrelay-windows-amd64.exe` copied as `C:\Program Files\oneqrelay\oneqrelay.exe`:
 
 ```powershell
 $d = "C:\ProgramData\oneqrelay"; New-Item -ItemType Directory -Force $d
 icacls $d /inheritance:r /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"
-notepad $d\admin.pw      # parola, pe o singură linie
+notepad $d\admin.pw      # the password, on a single line
 & "C:\Program Files\oneqrelay\oneqrelay.exe" -addr :8097 -community casa/10.10.0.0/24 `
     -db $d\registry.db -master-key-file $d\master.key -log-file $d\relay.log `
     -admin-password-file $d\admin.pw -admin-totp-file $d\admin.totp -install-windows-service
@@ -87,181 +87,185 @@ Start-Service oneqrelay
 ### 2.5 macOS
 
 ```bash
-chmod +x oneqrelay-macos-arm64                      # sau -amd64
+chmod +x oneqrelay-macos-arm64                      # or -amd64
 xattr -d com.apple.quarantine oneqrelay-macos-arm64
 ./oneqrelay-macos-arm64 -addr :8097 -community casa/10.10.0.0/24 -admin-password-file admin.pw -admin-totp-file admin.totp
 ```
 
-Pentru pornire automată folosește un LaunchDaemon cu aceiași parametri.
+For automatic start use a LaunchDaemon with the same parameters.
 
-### 2.6 Opțiuni
+### 2.6 Options
 
-| Opțiune | Sens |
+| Option | Meaning |
 |---|---|
-| `-addr` | adresa de ascultare (implicit `:8088`) |
-| `-community nume/subnet` | comunitatea creată la pornire; nu se poate șterge din pagină |
-| `-db`, `-master-key-file` | baza de date și cheia cu care sunt criptate valorile sensibile |
-| `-origin NUME adrese...` | federație: numele releului, apoi adresele celorlalte relee |
-| `-secret-file` | secretul comun al federației |
-| `-stun-port` | STUN (0 = oprit) |
-| `-require-pop` | refuză nodurile care nu dovedesc că dețin cheia |
-| `-admin-password-file`, `-admin-user` | administratorul de releu (user implicit `admin`) |
-| `-admin-totp-file` | secretul TOTP al administratorului; se creează dacă lipsește |
-| `-admin-approvers comunitate/user,...` | conturi ale căror dispozitive pot confirma un login, fără parolă și cod |
-| `-trusted-proxy` | proxy-urile al căror `X-Forwarded-For` este crezut |
-| `-download-url` | unde trimite butonul Downloads (gol = fără buton) |
+| `-addr` | listening address (default `:8088`) |
+| `-community name/subnet` | community created at start; it cannot be deleted from the page |
+| `-db`, `-master-key-file` | the database and the key that encrypts sensitive values |
+| `-origin NAME addresses...` | federation: the relay's name, then the addresses of the other relays |
+| `-secret-file` | the shared federation secret |
+| `-stun-port` | STUN (0 = off) |
+| `-require-pop` | refuse nodes that do not prove they hold their key |
+| `-admin-password-file`, `-admin-user` | the relay administrator (default user `admin`) |
+| `-admin-totp-file` | the administrator's TOTP secret; created if missing |
+| `-admin-approvers community/user,...` | accounts whose devices can confirm a login, with no password or code |
+| `-trusted-proxy` | proxies whose `X-Forwarded-For` is believed |
+| `-download-url` | where the Downloads button points (empty = no button) |
 
-Lista completă: `oneqrelay -help`.
+Full list: `oneqrelay -help`.
 
-### 2.7 În spatele unui proxy
+### 2.7 Behind a proxy
 
-Pornește releul cu `-addr 127.0.0.1:8081`, fără `-tls-cert`, și adaugă `-trusted-proxy` dacă proxy-ul nu e pe aceeași mașină (altfel toți clienții apar cu adresa proxy-ului). Proxy-ul trebuie să transmită WebSocket și antetele `Host`, `X-Forwarded-For`, `X-Forwarded-Proto`.
+Start the relay with `-addr 127.0.0.1:8081`, without `-tls-cert`, and add `-trusted-proxy` if the proxy is not on the same machine (otherwise all clients appear with the proxy's address). The proxy must pass WebSocket and the `Host`, `X-Forwarded-For`, `X-Forwarded-Proto` headers.
 
-### 2.8 Federație
+### 2.8 Federation
 
-Releele federate își copiază registrul unul altuia și releează unul pentru altul. Pe fiecare:
+Federated relays copy their registry to each other and relay for each other. On each one:
 
     -origin r1 -secret-file /etc/oneq/federation.key https://r2.example.org https://r3.example.org
 
-Același fișier de secret peste tot și ceasuri sincronizate (diferență sub 5 minute). Numele `-origin` diferă pe fiecare releu.
+The same secret file everywhere and synchronised clocks (less than 5 minutes apart). The `-origin` name differs on each relay.
 
-### 2.9 Releu în spatele unui NAT (acasă, Windows sau macOS)
+### 2.9 A relay behind NAT (at home, Windows or macOS)
 
-Un releu fără adresă publică intră în federație doar cu legături pe care le deschide el: pornește-l cu `-origin`, `-secret-file` și adresele releelor publice, ca la 2.8. Pe releele publice nu configurezi nimic.
+A relay with no public address joins the federation only over links it opens itself: start it with `-origin`, `-secret-file` and the addresses of the public relays, as in 2.8. Nothing needs configuring on the public relays.
 
-- primește automat comunitățile, userii, nodurile (nume, IP, MAC, proprietar, exit node), rutele și conturile de administrare, iar modificările făcute pe el se propagă la celelalte;
-- releează între nodurile conectate la el și restul federației;
-- nu se replică: cine este online și ce raportează un nod despre sine (apar doar pe releul la care e conectat).
+- it automatically receives communities, users, nodes (name, IP, MAC, owner, exit node), routes and administration accounts, and changes made on it spread to the others;
+- it relays between the nodes connected to it and the rest of the federation;
+- not replicated: who is online and what a node reports about itself (shown only on the relay it is connected to).
 
-Pagina lui `/admin` nu este accesibilă din internet prin NAT. Variante: orice modificare o faci pe un releu public (ajunge la el în câteva secunde), sau rulezi și clientul oneq pe aceeași mașină și deschizi `http://IP-oneq:8097/admin/` din rețeaua oneq.
+Its `/admin` page is not reachable from the internet through NAT. Options: make changes on a public relay (they reach it within seconds), or also run the oneq client on the same machine and open `http://ONEQ-IP:8097/admin/` from the oneq network.
 
-## 3. Administrare: `/admin`
+## 3. Administration: `/admin`
 
-Deschide `https://relay.example.org/admin/`.
+Open `https://relay.example.org/admin/`.
 
-### 3.1 Autentificare
+### 3.1 Logging in
 
-| Cine | Câmpul „community” | Ce vede |
+| Who | The "community" field | What they see |
 |---|---|---|
-| administratorul de releu (`-admin-password-file`) | gol | tot |
-| cont fără comunitate, rol `admin` | gol | tot |
-| user cu rol `admin` | comunitatea lui | comunitatea lui: useri, noduri, rute |
-| user cu rol `user` | comunitatea lui | comunitatea lui, doar în citire |
+| the relay administrator (`-admin-password-file`) | empty | everything |
+| an account with no community, role `admin` | empty | everything |
+| a user with role `admin` | their community | their community: users, nodes, routes |
+| a user with role `user` | their community | their community, read only |
 
-Pasul 1: user și parolă. Pasul 2: codul din aplicația de autentificare. La prima autentificare apare un cod QR de scanat. **Autentifică-te imediat după instalare**: până atunci, cine știe parola poate vedea QR-ul.
+Step 1: user and password. Step 2: the code from the authenticator app. The first login shows a QR code to scan. **Log in right after installation**: until then, whoever knows the password can see the QR code.
 
-Accesul direct pe o adresă privată, fără HTTPS (de exemplu `http://10.10.0.5:8097/admin/`), nu cere cod administratorului de releu.
+Direct access on a private address, without HTTPS (for example `http://10.10.0.5:8097/admin/`), does not ask the relay administrator for a code.
 
-Dacă ai dat `-admin-approvers`, butonul **Log in with a oneq client** trimite o cerere pe dispozitivele acelor conturi; o confirmi în aplicația oneq.
+If you gave `-admin-approvers`, the **Log in with a oneq client** button sends a request to the devices of those accounts; you confirm it in the oneq app.
 
-### 3.2 Comunități și useri
+### 3.2 Communities and users
 
-- **New community**: nume, subnet IPv4 între /16 și /29, MTU, număr maxim de noduri. Numele și subnetul nu se mai schimbă. Ștergerea elimină userii, nodurile și rutele de pe toate releele federate.
-- **New user**: numele, parola (minim 8 caractere), rolul, comunitatea, numărul maxim de noduri. Cu rolul `admin` poți alege „none: relay administrator”: contul administrează tot releul (apare în lista **Relay administrators**) și nu poate conecta dispozitive.
-- Pe fiecare user: editare, resetare de parolă, **Reset 2FA** (QR nou), dezactivare, ștergere (numai dacă nu mai deține noduri). Schimbarea parolei sau dezactivarea închide sesiunile userului.
+- **New community**: name, IPv4 subnet between /16 and /29, MTU, maximum number of nodes. The name and subnet cannot be changed later. Deleting removes the users, nodes and routes from all federated relays.
+- **New user**: name, password (at least 8 characters), role, community, maximum number of nodes. With the `admin` role you can choose "none: relay administrator": the account manages the whole relay (it appears in the **Relay administrators** list) and cannot connect devices.
+- For each user: edit, reset password, **Reset 2FA** (new QR code), disable, delete (only if they no longer own nodes). Changing the password or disabling closes the user's sessions.
 
-**Mai mulți useri deodată** (administratorul de releu sau al comunității): în fila Users, **Add many users**. Alegi prefixul, numărul (cel mult 200), rolul și numărul de noduri; releul face numele (`pc-001`, `pc-002`…) și parolele și le arată o singură dată. **Download CSV**, dă fiecăruia linia lui, apoi șterge fișierul.
+**Nodes:** in the Nodes tab, the icons at the right of the tab line add one node or many at once (prefix, count, the account that receives them; no settings files).
 
-### 3.3 Dispozitiv nou cu cod de unică folosință
+**Settings sent from /admin:** a new client with no settings announces itself to the x, y and z relays and shows a code. In `/admin` it appears in the **Devices waiting for settings** card (code, computer, system, address). Check the code, press **Send settings**, choose the community and user: the client takes them within seconds, without the password, which the user types. Anyone who starts a client with no settings appears in the list, so send only after checking the code read out by the user.
 
-În tabul **Users** al comunității, butonul cu telefon (**Add a device**) face un cod pentru userul respectiv. Codul merge o singură dată, 24 de ore, doar pe releul care l-a emis, și nu conține parola: userul o tastează.
+**Many users at once** (relay or community administrator): the icons at the right of the Users tab line (new user, many users). Choose the prefix, count (at most 200), role and number of nodes; the relay makes up the names (`pc-001`, `pc-002`…) and passwords and shows them only once. **Download CSV**, give each person their line, then delete the file. With **Also create a node for each user**, each user also gets a reserved node, numbered the same way (node prefix; empty = the users' prefix), with its address in the CSV. The device takes over the node if it connects with that name; **Add a device** fills it in by itself.
 
-- **Windows:** descarcă **Windows installer with the code** și instalează-l fără să redenumești fișierul (codul este în nume). La prima pornire aplicația întreabă dacă acceptă setările de la releul respectiv. Merge numai pe un calculator neconfigurat.
-- **Android și macOS:** trimite userului adresa paginii de înrolare (`https://releu/enroll#cod`) sau lasă-l să scaneze codul QR. Pagina oferă instalarea clientului și butonul **Open in oneq**; aplicația cere confirmarea releului. Alternativ: copiază linkul și apasă **Paste from clipboard** în oneq.
-- **Linux:** `oneqclient enroll oneq://…` afișează setările și comanda de instalare a serviciului.
+### 3.3 A new device with a one-time code
 
-Releul trebuie să aibă un certificat public (de exemplu Let's Encrypt). Acceptă un cod numai de la administratorul tău: releul din link îți alege rețeaua.
+In the community's **Users** tab, the phone button (**Add a device**) makes a code for that user. The code works once, for 24 hours, only on the relay that issued it, and does not contain the password: the user types it.
 
-### 3.4 Noduri
+- **Windows:** download **Windows installer with the code** and install it without renaming the file (the code is in the name). On first start the app asks whether to accept the settings from that relay. This works only on a computer that is not set up yet.
+- **Android and macOS:** send the user the address of the enrollment page (`https://relay/enroll#code`) or let them scan the QR code. The page offers the client installer and the **Open in oneq** button; the app asks to confirm the relay.
+- **Linux:** `oneqclient enroll oneq://…` shows the settings and the command that installs the service.
 
-- Un dispozitiv care se anunță fără cont apare la **Pending**: alegi userul și numele, apoi îl aprobi.
-- **Add node** rezervă un nume și o adresă și descarcă fișierul de setări, criptat cu parola userului.
-- La editarea unui nod: nume, proprietar, IP, MAC, **Exit node**, rețelele rutate prin el și trimiterea unei configurații către nodul conectat.
-- Butonul de descărcare setează o parolă nouă userului și criptează fișierul cu ea; clientul o cere la **Import**.
+The relay needs a public certificate (for example Let's Encrypt). Accept a code only from your own administrator: the relay in the link chooses your network.
 
-## 4. Clienți
+### 3.4 Nodes
 
-Ai nevoie de: adresele releelor, comunitatea, userul, parola. Aplicația are aceleași setări peste tot și poate exporta sau importa un fișier de setări criptat cu parola contului. La prima pornire, fără setări, aplicația oferă importul.
+- A device that announces itself without an account appears under **Pending**: choose the user and name, then approve it.
+- **Add node** reserves a name and an address and downloads the settings file, encrypted with the user's password.
+- When editing a node: name, owner, IP, MAC, **Exit node**, the networks routed through it, and pushing a configuration to the connected node.
+- The download button sets a new password for the user and encrypts the file with it; the client asks for it on **Import**.
 
-Parola nu se dă niciodată pe linia de comandă: pune-o singură într-un fișier citibil doar de tine și șterge-l după instalare.
+## 4. Clients
 
-Dacă releele au certificat de la o autoritate proprie, adaugă `--cafile ca.crt`.
+You need: the relay addresses, the community, the user, the password. The app has the same settings everywhere and, on desktop, can export a settings file encrypted with the account password, which any client can import. On first start, with no settings, the app offers the import.
+
+Never give the password on the command line: put it alone in a file readable only by you and delete it after installation.
+
+If the relays have a certificate from your own authority, add `--cafile ca.crt`.
 
 ### 4.1 Windows
 
 ```powershell
 msiexec /i oneq-client-windows-x64.msi /qn
 oneqclient service install --relay https://relay.example.org --community casa --user ana `
-    --password-file C:\temp\parola.txt --name pc-ana
+    --password-file C:\temp\password.txt --name pc-ana
 oneqclient service status
 ```
 
-Sau din interfață: pornești **oneq**, completezi setările ori imporți fișierul, apeși **Connect**. Un clic pe pictograma din tray deschide fereastra, clic dreapta deschide meniul. Aplicația pornește în tray la autentificarea în Windows (**Open in the tray at sign-in** în setări) și se deschide singură când un login în `/admin` așteaptă confirmarea. După **Approve** sau **Refuse** fereastra se închide.
-Dezinstalare: `oneqclient service uninstall`, apoi din Setări → Aplicații.
+Or from the interface: start **oneq**, fill in the settings or import the file, press **Connect**. One click on the tray icon opens the window, right click opens the menu. The app starts in the tray at Windows sign-in (**Open in the tray at sign-in** in the settings) and opens by itself when an `/admin` login is waiting for confirmation. After **Approve** or **Refuse** the window closes.
+Uninstalling: `oneqclient service uninstall`, then Settings → Apps.
 
-### 4.2 macOS (10.15 sau mai nou)
+### 4.2 macOS (10.15 or newer)
 
 ```bash
-tar xzf oneq-client-macos-arm64.tar.gz      # sau -x64
-cd oneq-macos && ./install.sh               # pictograma din bara de meniu; --user instalează fără drepturi de administrator, fără interfață de rețea
-sudo oneqclient service install --relay https://relay.example.org --community casa --user ana --password-file ~/parola.txt
+tar xzf oneq-client-macos-arm64.tar.gz      # or -x64
+cd oneq-macos && ./install.sh               # menu bar icon; --user installs without administrator rights, without a network interface
+sudo oneqclient service install --relay https://relay.example.org --community casa --user ana --password-file ~/password.txt
 ```
 
-Dublu clic pe **oneq** din Applications sau pe pictograma din bara de meniu deschide fereastra; clic dreapta (sau Control-clic) pe pictogramă arată meniul, cu versiunea.
+Double click **oneq** in Applications or the menu bar icon to open the window; right click (or Control-click) the icon for the menu, which shows the version.
 
-Opțional, `./install-ui.sh` compilează fereastra aplicației (cere Command Line Tools). Dezinstalare: `./uninstall.sh` (`--purge` șterge și setările).
+Optionally, `./install-ui.sh` compiles the app window (needs the Command Line Tools). Uninstalling: `./uninstall.sh` (`--purge` also deletes the settings).
 
 ### 4.3 Linux (Debian 13)
 
 ```bash
 sudo apt-get install oneqclient
-(umask 077; read -rsp 'Parola: ' p; echo "$p" > parola.txt)
-sudo oneqclient service install --relay https://relay.example.org --community casa --user ana --password-file parola.txt
+(umask 077; read -rsp 'Password: ' p; echo "$p" > password.txt)
+sudo oneqclient service install --relay https://relay.example.org --community casa --user ana --password-file password.txt
 sudo systemctl enable --now oneqclient
-rm parola.txt
+rm password.txt
 ```
 
-Nu există fereastră pe Linux; `oneqclient ui` deschide pagina de setări în browser.
+There is no window on Linux; `oneqclient ui` opens the settings page in the browser.
 
 ### 4.4 Android (ARM64)
 
-Copiază `oneq-client-android-arm64.apk` pe telefon și deschide-l (permite instalarea din surse necunoscute). În aplicație: completezi setările sau **Import**, apoi **Connect** și accepți cererea VPN. APK-ul este semnat cu o cheie de test.
+Copy `oneq-client-android-arm64.apk` to the phone and open it (allow installation from unknown sources). In the app: fill in the settings or **Import**, then **Connect** and accept the VPN request. The APK is signed with a test key.
 
-### 4.5 Browser, fără driver de rețea
+### 4.5 Browser, with no network driver
 
-`oneqclient proxy ...` intră în rețea fără drepturi de administrator și oferă un proxy SOCKS5 local; extensia (`oneq-browser-chromium.zip` sau `oneq-browser-firefox.zip`) trimite prin el numai adresele oneq. Instalare: dezarhivezi și încarci extensia din pagina de extensii a browserului. Detalii: [client/browser/README.md](../client/browser/README.md).
+`oneqclient proxy ...` joins the network without administrator rights and offers a local SOCKS5 proxy; the extension (`oneq-browser-chromium.zip` or `oneq-browser-firefox.zip`) sends only oneq addresses through it. Installing: unzip and load the extension from the browser's extensions page. Details: [client/browser/README.md](../client/browser/README.md).
 
-## 5. Nodul Linux (`oneqnode`)
+## 5. The Linux node (`oneqnode`)
 
 ```bash
 sudo apt-get install oneqnode
 sudo install -d -m 700 /etc/oneq
-sudo sh -c 'umask 077; cat > /etc/oneq/oneq0.password'      # parola userului, apoi Ctrl-D
+sudo sh -c 'umask 077; cat > /etc/oneq/oneq0.password'      # the user's password, then Ctrl-D
 sudo sh -c 'umask 077; cat > /etc/oneq/oneq0.env' <<'EOF'
 ONEQNODE_ARGS=-relay-url "https://relay.example.org" -community casa -user ana -password-file /etc/oneq/oneq0.password
 EOF
 sudo systemctl enable --now oneqnode@oneq0
 ```
 
-## 6. Rețele rutate și exit node
+## 6. Routed networks and exit node
 
-Un nod Linux poate da celorlalți acces la o rețea din spatele lui (gateway) sau la internet (exit node).
+A Linux node can give the others access to a network behind it (gateway) or to the internet (exit node).
 
-1. Pe nodul gateway: `-manage-nat` în `ONEQNODE_ARGS`, sau scriptul [deploy/oneq-gateway](../deploy/oneq-gateway) (`oneq-gateway start`; pentru exit node `ONEQ_GATEWAY_NET=0.0.0.0/0`).
-2. În `/admin`, la editarea nodului: adaugi rețeaua (de exemplu `192.168.1.0/24`) sau bifezi **Exit node**.
-3. Pe clienți: **Use routed networks** (`--accept-routes`), respectiv alegi exit node-ul (`--exit-node NUME`).
+1. On the gateway node: `-manage-nat` in `ONEQNODE_ARGS`, or the [deploy/oneq-gateway](../deploy/oneq-gateway) script (`oneq-gateway start`; for an exit node `ONEQ_GATEWAY_NET=0.0.0.0/0`).
+2. In `/admin`, when editing the node: add the network (for example `192.168.1.0/24`) or tick **Exit node**.
+3. On the clients: **Use routed networks** (`--accept-routes`), or choose the exit node (`--exit-node NAME`).
 
-Până la 4 noduri pot anunța aceeași rețea; clientul folosește unul care răspunde, în ordinea priorității.
+Up to 4 nodes can announce the same network; the client uses one that answers, in priority order.
 
-## 7. Întreținere și probleme
+## 7. Maintenance and troubleshooting
 
-- **Actualizare:** Debian `sudo apt-get update && sudo apt-get upgrade`; restul: instalezi pachetul nou peste cel vechi. La relee federate, actualizează-le pe rând.
-- **Copie de siguranță:** baza de date și `master.key` ale releului, plus fișierele de secrete.
-- **„too many failures”:** prea multe parole greșite; așteaptă.
-- **Codul TOTP este refuzat:** verifică ceasul telefonului și al releului. Un cod deschide un singur login: pentru al doilea, așteaptă codul următor.
-- **Conexiunile merg prin releu, nu direct:** verifică porturile UDP STUN; `oneqnode -natcheck relay.example.org:3478` arată tipul de NAT.
-- **Jurnale:** `journalctl -u oneqrelay`, `journalctl -u oneqclient`; Windows: `client.log` în `C:\ProgramData\oneq`; macOS: `/Library/Application Support/oneq/client.log`.
+- **Updating:** Debian `sudo apt-get update && sudo apt-get upgrade`; elsewhere install the new package over the old one. Update federated relays one at a time.
+- **Backup:** the relay's database and `master.key`, plus the secret files.
+- **"too many failures":** too many wrong passwords; wait.
+- **The TOTP code is refused:** check the clock of the phone and of the relay. A code opens only one login: for a second one, wait for the next code.
+- **Connections go through the relay instead of directly:** check the STUN UDP ports; `oneqnode -natcheck relay.example.org:3478` shows the NAT type.
+- **Logs:** `journalctl -u oneqrelay`, `journalctl -u oneqclient`; Windows: `client.log` in `C:\ProgramData\oneq`; macOS: `/Library/Application Support/oneq/client.log`.
 
-## Limite
+## Limits
 
-oneq nu are un audit criptografic independent. Topologia este completă (fiecare nod cu fiecare), potrivită pentru zeci de noduri. Vezi [ARCHITECTURE.md](../ARCHITECTURE.md) și [SECURITY.md](../SECURITY.md).
+oneq has no independent cryptographic audit. The topology is full (every node with every node), suited to tens of nodes. See [ARCHITECTURE.md](../ARCHITECTURE.md) and [SECURITY.md](../SECURITY.md).

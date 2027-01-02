@@ -54,7 +54,7 @@ func TestAdminCommunityCrud(t *testing.T) {
 	if page.Code != 200 || page.Header().Get("Content-Security-Policy") == "" {
 		t.Fatalf("page: %d", page.Code)
 	}
-	for _, f := range []string{"admin.js", "admin.css", "bootstrap.min.css", "bootstrap-icons.min.css", "fonts/bootstrap-icons.woff2"} {
+	for _, f := range []string{"admin.js", "admin.css", "bootstrap.min.css", "icons.css", "fonts/Phosphor-Duotone.woff2"} {
 		if w := call("GET", "/admin/static/"+f, ""); w.Code != 200 || w.Body.Len() == 0 {
 			t.Fatalf("%s: %d", f, w.Code)
 		}

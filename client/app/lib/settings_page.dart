@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'controller.dart';
 import 'autostart.dart';
@@ -41,14 +40,34 @@ class _SettingsPageState extends State<SettingsPage> {
     _name = TextEditingController(text: c.settings.name);
     _ca = TextEditingController(text: c.settings.ca);
     _password = TextEditingController(text: c.password);
+    _configured = c.settings.isConfigured;
+    c.addListener(_controllerChanged);
     if (Platform.isWindows || Platform.isMacOS) {
       _refreshService();
       _svcTimer = Timer.periodic(const Duration(seconds: 3), (_) => _refreshService());
     }
   }
 
+  late bool _configured = c.settings.isConfigured;
+
+  /// The settings can arrive while the page is open (sent from /admin): show them.
+  void _controllerChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_configured != c.settings.isConfigured) {
+        _configured = c.settings.isConfigured;
+        _fillForm();
+        if (_configured) {
+          _note = 'Settings received. Type your password and connect.';
+          _noteIsError = false;
+        }
+      }
+    });
+  }
+
   @override
   void dispose() {
+    c.removeListener(_controllerChanged);
     _svcTimer?.cancel();
     super.dispose();
   }
@@ -80,7 +99,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _save() async {
     _readForm();
     await c.save();
-    _say('Saved.');
+    if (mounted) Navigator.pop(context); // back to the main page
   }
 
   // ------------------------------------------------------------------ export / import
@@ -119,16 +138,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _exportClipboard() async {
-    try {
-      final text = await _exportText();
-      await Clipboard.setData(ClipboardData(text: text));
-      _say('Copied to the clipboard.');
-    } catch (e) {
-      _say('Export failed: $e', error: true);
-    }
-  }
-
   Future<void> _import(Future<String?> Function() source) async {
     try {
       final text = await source();
@@ -161,8 +170,6 @@ class _SettingsPageState extends State<SettingsPage> {
     return f.readAsString();
   }
 
-  Future<String?> _readClipboard() async => (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-
   // ------------------------------------------------------------------ background service (desktop)
   Future<void> _refreshService() async {
     final st = await DesktopService.readStatus();
@@ -194,18 +201,25 @@ class _SettingsPageState extends State<SettingsPage> {
         child: SelectableText(_note!, style: TextStyle(color: _noteIsError ? cs.error : cs.primary)),
       );
 
-  /// Nothing is set up yet: only the import (from a file, or pasted: a phone exports to the clipboard).
+  /// Nothing is set up yet: only the import.
   Widget _importOnly(ColorScheme cs) => ListView(padding: const EdgeInsets.all(16), children: [
         Wrap(spacing: 8, runSpacing: 8, children: [
           FilledButton.icon(
-              onPressed: _locked ? null : () => _import(_readFile), icon: const Icon(Icons.file_download_outlined), label: const Text('Import from file…')),
-          OutlinedButton.icon(
-              onPressed: _locked ? null : () => _import(_readClipboard), icon: const Icon(Icons.paste), label: const Text('Paste from clipboard')),
+              onPressed: _locked ? null : () => _import(_readFile), icon: const Icon(Icons.file_download_rounded), label: const Text('Import from file…')),
         ]),
         const Padding(
           padding: EdgeInsets.only(top: 12),
           child: Text('A settings file, or the enrollment link (oneq://…) from your administrator.'),
         ),
+        if (c.waitingCode != null)
+          Card(
+            margin: const EdgeInsets.only(top: 16),
+            child: ListTile(
+              leading: const Icon(Icons.hourglass_top_rounded),
+              title: Text('Waiting for the settings · code ${c.waitingCode}'),
+              subtitle: Text('Or ask your administrator to send them from /admin to "${Platform.localHostname}".'),
+            ),
+          ),
         if (_note != null) _noteText(cs),
       ]);
 
@@ -230,7 +244,7 @@ class _SettingsPageState extends State<SettingsPage> {
       body: SafeArea(
         child: !c.settings.isConfigured ? _importOnly(cs) : ListView(padding: const EdgeInsets.all(16), children: [
           if (_locked)
-            const Card(child: ListTile(leading: Icon(Icons.info_outline), title: Text('Disconnect to change the connection settings.'))),
+            const Card(child: ListTile(leading: Icon(Icons.info_rounded), title: Text('Disconnect to change the connection settings.'))),
           Text('Connection', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           _field(_relays, 'Relays (https://host:port, one per line)', lines: 2),
@@ -303,7 +317,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 builder: (_, _) => ListTile(
                   title: SelectableText('User: ${OneqController.socksUser}\nPassword: ${c.socksPassword}'),
                   trailing: IconButton(
-                    icon: const Icon(Icons.refresh),
+                    icon: const Icon(Icons.refresh_rounded),
                     tooltip: 'New password',
                     onPressed: _locked ? null : () => c.loadSocksPassword(renew: true),
                   ),
@@ -353,21 +367,20 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 8),
           Align(alignment: Alignment.centerLeft, child: FilledButton(onPressed: _locked ? null : _save, child: const Text('Save'))),
-          const Divider(height: 40),
-          Text('Export', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 4),
-          const Text('The exported file is encrypted with your account password (type it above) and contains it.'),
-          CheckboxListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Include this device\'s node key (keeps its address; moves the identity)'),
-            value: _withKey,
-            onChanged: (v) => setState(() => _withKey = v ?? false),
-          ),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            if (desktop) OutlinedButton.icon(onPressed: _exportFile, icon: const Icon(Icons.file_upload_outlined), label: const Text('Export to file…')),
-            OutlinedButton.icon(onPressed: _exportClipboard, icon: const Icon(Icons.copy), label: const Text('Copy to clipboard')),
-          ]),
+          if (desktop) ...[
+            const Divider(height: 40),
+            Text('Export', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            const Text('The exported file is encrypted with your account password (type it above) and contains it.'),
+            CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Include this device\'s node key (keeps its address; moves the identity)'),
+              value: _withKey,
+              onChanged: (v) => setState(() => _withKey = v ?? false),
+            ),
+            Align(alignment: Alignment.centerLeft, child: OutlinedButton.icon(onPressed: _exportFile, icon: const Icon(Icons.file_upload_rounded), label: const Text('Export to file…'))),
+          ],
           if (Platform.isWindows || Platform.isMacOS) ...[
             const Divider(height: 40),
             Text('Background service', style: Theme.of(context).textTheme.titleMedium),

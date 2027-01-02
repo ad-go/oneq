@@ -2,7 +2,7 @@ import Cocoa
 
 // Version shown in the window titles. Single source for this app; keep equal to the crate version
 // (client/core/Cargo.toml) and the Flutter pubspec, which are the project's canonical version numbers.
-let oneqVersion = "0.0.14"
+let oneqVersion = "0.0.17"
 
 // MARK: - FlippedView (top→bottom layout in scroll views)
 class FlippedView: NSView { override var isFlipped: Bool { true } }
@@ -107,6 +107,7 @@ final class OState {
     /// admin logins answered here, hidden until the node drops them
     var answered    = Set<String>()
     var seenLogins  = Set<String>()
+    var loginWaiting = false
     /// ways out of the chosen exit node (see egress.dart)
     var egress: [[String:Any]] = []
     var egressSelected = "auto"
@@ -136,12 +137,16 @@ final class SettingsVC: NSViewController {
     let checkUpdateBtn = NSButton()
     let updateMsgLbl   = NSTextField(labelWithString: "")
     let saveBtn        = NSButton()
+    // nothing set up yet: the settings may be sent from /admin
+    let waitLbl        = NSTextField(wrappingLabelWithString: "")
+    var waitTimer: Timer?
+    var asking         = false
     let noteLabel      = NSTextField(labelWithString: "")
 
     // export
     let withKeyChk = NSButton()
-    let exportFileBtn   = NSButton(); let exportClipBtn = NSButton()
-    let importFileBtn   = NSButton(); let importClipBtn = NSButton()
+    let exportFileBtn   = NSButton()
+    let importFileBtn   = NSButton()
 
     // service
     let serviceLbl  = NSTextField(labelWithString: "Status: unknown")
@@ -238,7 +243,7 @@ final class SettingsVC: NSViewController {
         for f in [communityField, userField, nameField] { f.isEnabled = !locked }
         [forceRelayChk, acceptRoutesChk, startHiddenChk, autoStartChk].forEach { $0.isEnabled = !locked }
         saveBtn.isEnabled = !locked
-        importFileBtn.isEnabled = !locked; importClipBtn.isEnabled = !locked
+        importFileBtn.isEnabled = !locked
         rebuildExitNodePopup()
     }
 
@@ -286,7 +291,7 @@ final class SettingsVC: NSViewController {
         let j = state.settings.toJSON()
         api.post("api/settings", j) { [weak self] resp in
             if let err = resp?["error"] as? String { self?.say(err, error: true) }
-            else { self?.say("Saved."); self?.onChanged?() }
+            else { self?.onChanged?(); self?.onBack?() } // back to the main page
         }
     }
 
@@ -322,11 +327,21 @@ final class SettingsVC: NSViewController {
         }
     }
 
-    @objc func doExportClipboard() {
-        exportText { [weak self] text in
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            self?.say("Copied to the clipboard (encrypted).")
+    func askForSettings() {
+        if state.settings.configured { waitTimer?.invalidate(); waitTimer = nil; return }
+        if asking { return }
+        asking = true
+        api.post("api/waiting", [:]) { [weak self] resp in
+            guard let self = self else { return }
+            self.asking = false
+            if let sj = resp?["settings"] as? [String:Any], !self.state.settings.configured {
+                self.state.settings = OSettings.fromJSON(sj)
+                self.fillForm(); self.say(resp?["message"] as? String ?? "Settings received."); self.onChanged?()
+            } else if let code = resp?["code"] as? String {
+                self.waitLbl.stringValue = "Waiting for the settings · code \(code)\nOr ask your administrator to send them from /admin to \"\(resp?["name"] as? String ?? "this Mac")\"."
+            } else {
+                self.waitLbl.stringValue = ""
+            }
         }
     }
 
@@ -379,11 +394,6 @@ final class SettingsVC: NSViewController {
             do { self.importText(try String(contentsOf: url, encoding: .utf8)) }
             catch { self.say("Import failed: \(error.localizedDescription)", error: true) }
         }
-    }
-
-    @objc func doImportClipboard() {
-        guard let text = NSPasteboard.general.string(forType: .string) else { say("Clipboard is empty.", error: true); return }
-        importText(text)
     }
 
     var svcTimer: Timer?
@@ -468,7 +478,6 @@ final class SettingsVC: NSViewController {
         }
 
         importFileBtn.title = "Import from file…"; importFileBtn.bezelStyle = .rounded; importFileBtn.target = self; importFileBtn.action = #selector(doImportFile)
-        importClipBtn.title = "Paste from clipboard"; importClipBtn.bezelStyle = .rounded; importClipBtn.target = self; importClipBtn.action = #selector(doImportClipboard)
 
         func finish() {
             noteLabel.isHidden = true; noteLabel.font = .systemFont(ofSize: 12); noteLabel.maximumNumberOfLines = 3
@@ -486,7 +495,14 @@ final class SettingsVC: NSViewController {
 
         // nothing set up yet: only the import
         if !state.settings.configured {
-            addV(hrow([importFileBtn, importClipBtn]), spacing: p)
+            addV(hrow([importFileBtn]), spacing: p)
+            waitLbl.stringValue = ""
+            waitLbl.maximumNumberOfLines = 0
+            addV(waitLbl, spacing: p)
+            if waitTimer == nil {
+                waitTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.askForSettings() }
+                askForSettings()
+            }
             finish()
             return
         }
@@ -534,8 +550,7 @@ final class SettingsVC: NSViewController {
         addV(withKeyChk, spacing: 10)
 
         exportFileBtn.title = "Export to file…"; exportFileBtn.bezelStyle = .rounded; exportFileBtn.target = self; exportFileBtn.action = #selector(doExportFile)
-        exportClipBtn.title = "Copy to clipboard"; exportClipBtn.bezelStyle = .rounded; exportClipBtn.target = self; exportClipBtn.action = #selector(doExportClipboard)
-        addV(hrow([exportFileBtn, exportClipBtn]), spacing: 6)
+        addV(hrow([exportFileBtn]), spacing: 6)
 
         // ── Background service ──────────────────────────────────────────────
         divider()
@@ -961,6 +976,12 @@ final class MainVC: NSViewController {
                 NSApp.activate(ignoringOtherApps: true)
                 NSApp.windows.first?.makeKeyAndOrderFront(nil)
             }
+        }
+        // answered on another device, or expired: nothing left to ask, so the window goes away
+        if let snap = snap {
+            let waiting = !(snap["approvals"] as? [[String:Any]] ?? []).isEmpty
+            if state.loginWaiting && !waiting { view.window?.close() }
+            state.loginWaiting = waiting
         }
         let show = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/oneq/ui.show")
         if FileManager.default.fileExists(atPath: show.path) {

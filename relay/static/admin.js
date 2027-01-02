@@ -25,7 +25,7 @@ function h(tag, attrs, ...children) {
   for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c);
   return el;
 }
-const icon = name => h('i', {class: 'bi bi-' + name, 'aria-hidden': 'true'});
+const icon = name => h('i', {class: 'ph-duotone ph-' + name, 'aria-hidden': 'true'});
 const badge = (color, ico, text) => h('span', {class: `badge fw-medium border bg-${color}-subtle text-${color}-emphasis border-${color}-subtle me-1`}, ico ? icon(ico) : null, ico ? ' ' : null, String(text));
 const iconBtn = (color, ico, label, fn, disabled) =>
   h('button', {type: 'button', class: 'btn btn-sm btn-outline-' + color, title: label, 'aria-label': label, disabled, on: {click: fn}}, icon(ico));
@@ -33,7 +33,7 @@ const button = (color, ico, label, fn) =>
   h('button', {type: 'button', class: 'btn write btn-' + color, on: {click: fn}}, icon(ico), ' ' + label);
 
 function toast(text, color) {
-  const t = h('div', {class: 'alert alert-' + (color || 'success')}, icon(color === 'danger' ? 'x-octagon-fill' : 'check-circle-fill'), ' ' + text);
+  const t = h('div', {class: 'alert alert-' + (color || 'success')}, icon(color === 'danger' ? 'x-circle' : 'check-circle'), ' ' + text);
   $('toasts').append(t);
   setTimeout(() => t.remove(), 5000);
 }
@@ -63,8 +63,8 @@ function openDialog(title, ico, body, actions, submit) {
   $('dlgBody').replaceChildren(...body.filter(Boolean));
   $('dlgErr').textContent = '';
   dlgSubmit = submit || null;
-  const foot = [button('light', 'x-lg', 'Close', closeDialog), ...actions];
-  if (submit) foot.push(h('button', {type: 'submit', class: 'btn btn-' + (submit.color || 'primary')}, icon(submit.icon || 'check-lg'), ' ' + submit.label));
+  const foot = [button('light', 'x', 'Close', closeDialog), ...actions];
+  if (submit) foot.push(h('button', {type: 'submit', class: 'btn btn-' + (submit.color || 'primary')}, icon(submit.icon || 'check'), ' ' + submit.label));
   $('dlgFoot').replaceChildren(...foot);
   if (!$('dlg').open) $('dlg').showModal();
   const first = $('dlgBody').querySelector('input:not([disabled]), select');
@@ -100,8 +100,8 @@ const select = (values, current, first) => {
 };
 
 function confirmDelete(title, message, run) {
-  openDialog(title, 'trash3-fill', [h('p', {class: 'mb-0'}, message)], [],
-    {label: 'Delete', icon: 'trash3', color: 'danger', run: async () => { await run(); closeDialog(); await refresh(); }});
+  openDialog(title, 'trash', [h('p', {class: 'mb-0'}, message)], [],
+    {label: 'Delete', icon: 'trash', color: 'danger', run: async () => { await run(); closeDialog(); await refresh(); }});
 }
 
 // ------------------------------------------------------------------ communities
@@ -110,7 +110,7 @@ function communityForm(c) {
   const subnet = text(c ? c.subnet : '', {disabled: !!c, placeholder: '10.20.0.0/24'});
   const mtu = number(c ? c.mtu : 1220, 1000, 1500);
   const max = number(c ? c.max_nodes : 253, 1, 100000);
-  openDialog(c ? 'Edit community ' + c.name : 'New community', c ? 'pencil-square' : 'plus-circle-fill', [
+  openDialog(c ? 'Edit community ' + c.name : 'New community', c ? 'pencil-square' : 'plus-circle', [
     field('Name', name, c ? null : 'letters, digits and _ . @ -'),
     field('Subnet', subnet, c ? 'name and subnet cannot be changed' : 'IPv4, between /16 and /29'),
     field('MTU', mtu), field('Maximum nodes', max),
@@ -125,10 +125,10 @@ function communityForm(c) {
 }
 function deleteCommunity(c) {
   const typed = text('', {placeholder: c.name});
-  openDialog('Delete community ' + c.name, 'exclamation-triangle-fill', [
+  openDialog('Delete community ' + c.name, 'warning', [
     h('div', {class: 'alert alert-danger'}, `This removes its ${c.users.length} user(s), ${c.nodes.length} node(s) and all routes, on every federated relay. It cannot be undone.`),
     field('Type the community name to confirm', typed),
-  ], [], {label: 'Delete', icon: 'trash3', color: 'danger', run: async () => {
+  ], [], {label: 'Delete', icon: 'trash', color: 'danger', run: async () => {
     if (typed.value !== c.name) throw new Error('the name does not match');
     await api('DELETE', cpath(c.name) + '?confirm=' + enc(c.name));
     closeDialog();
@@ -142,32 +142,47 @@ const nodeLabel = (c, id) => { const n = c.nodes.find(x => x.id === id); return 
 
 function nodesTable(c) {
   const rows = c.nodes.filter(n => !n.pending).sort((a, b) => a.ip.localeCompare(b.ip, undefined, {numeric: true})).map(n => h('tr', {},
-    h('td', {}, n.online ? badge('success', 'wifi', 'online') : badge('secondary', 'wifi-off', 'offline')),
+    h('td', {}, n.online ? badge('success', 'wifi-high', 'online') : badge('secondary', 'wifi-slash', 'offline')),
     h('td', {}, h('div', {class: 'fw-semibold'}, n.name || '(no name)'), h('div', {class: 'mono text-secondary'}, n.id.slice(0, 8))),
     h('td', {class: 'mono'}, n.ip, h('div', {class: 'text-secondary'}, n.mac)),
-    h('td', {}, badge('primary', 'person-fill', n.owner || '—'), n.exit_node ? badge('warning', 'box-arrow-up-right', 'exit') : null,
-      c.routes.some(r => r.via === n.id) ? badge('info', 'signpost-split', 'routes') : null),
+    h('td', {}, badge('primary', 'user', n.owner || '—'), n.exit_node ? badge('warning', 'arrow-square-out', 'exit') : null,
+      c.routes.some(r => r.via === n.id) ? badge('info', 'signpost', 'routes') : null),
     h('td', {class: 'actions'},
-      iconBtn('primary', 'pencil', 'Edit', () => editNode(c.name, n.id)),
-      iconBtn('success', 'download', 'Download settings', () => exportNode(c, n)),
-      iconBtn('danger', 'trash3', 'Delete', () => confirmDelete('Delete node', `Delete ${n.name || n.id.slice(0, 8)} (${n.ip})?`,
+      iconBtn('primary', 'pencil-simple', 'Edit', () => editNode(c.name, n.id)),
+      iconBtn('success', 'download-simple', 'Download settings', () => exportNode(c, n)),
+      iconBtn('danger', 'trash', 'Delete', () => confirmDelete('Delete node', `Delete ${n.name || n.id.slice(0, 8)} (${n.ip})?`,
         () => api('DELETE', cpath(c.name, '/nodes/' + n.id)))))));
   for (const res of c.reservations) rows.push(h('tr', {},
-    h('td', {}, badge('warning', 'hourglass-split', 'waiting')),
+    h('td', {}, badge('warning', 'hourglass-medium', 'waiting')),
     h('td', {class: 'fw-semibold'}, res.name), h('td', {class: 'mono'}, res.ip),
-    h('td', {}, badge('primary', 'person-fill', res.owner)),
-    h('td', {class: 'actions'}, iconBtn('danger', 'trash3', 'Delete reservation', () => confirmDelete('Delete reservation',
+    h('td', {}, badge('primary', 'user', res.owner)),
+    h('td', {class: 'actions'}, iconBtn('danger', 'trash', 'Delete reservation', () => confirmDelete('Delete reservation',
       `Delete the reservation ${res.name} (${res.ip})?`, () => api('DELETE', cpath(c.name, '/reservations/' + enc(res.name))))))));
-  return [table(['status', 'node', 'address', 'owner', ''], rows, 'No nodes yet.'),
-    button('outline-success', 'plus-lg', 'Add node', () => addNode(c))];
+  return [table(['status', 'node', 'address', 'owner', ''], rows, 'No nodes yet.')];
+}
+
+// many reservations for one account
+function bulkNodeForm(c) {
+  const prefix = text('', {placeholder: 'pc-', maxlength: 56}), count = number(5, 1, 200);
+  const owner = select(c.users.map(u => u.user), c.users[0] && c.users[0].user);
+  openDialog('Add many nodes to ' + c.name, 'plus-circle', [
+    h('p', {class: 'small text-secondary'}, "Reserves numbered names and addresses for one account. A device takes one when it joins under that name."),
+    field('Name prefix', prefix, 'numbered: pc-001, pc-002…'), field('How many (1-200)', count), field('Owner', owner),
+  ], [], {label: 'Create', run: async () => {
+    const d = await (await api('POST', cpath(c.name, '/reservations/bulk'),
+      {prefix: prefix.value.trim(), count: Number(count.value), owner: owner.value})).json();
+    closeDialog();
+    toast(d.nodes.length + ' of ' + d.requested + ' nodes reserved');
+    await refresh();
+  }});
 }
 
 function addNode(c) {
   const name = text(''), owner = select(c.users.map(u => u.user), c.users[0] && c.users[0].user), ip = text('', {placeholder: 'first free'}), pw = password();
-  openDialog('Add node to ' + c.name, 'plus-circle-fill', [
+  openDialog('Add node to ' + c.name, 'plus-circle', [
     h('p', {class: 'small text-secondary'}, "Reserves a name and an address and downloads the new device's settings file, encrypted with the account's password (which is not changed)."),
     field('Name', name), field('Owner', owner), field('IP', ip), field("The owner's password", pw),
-  ], [], {label: 'Add and download', icon: 'download', run: async () => {
+  ], [], {label: 'Add and download', icon: 'download-simple', run: async () => {
     const r = await api('POST', cpath(c.name, '/nodes'), {name: name.value.trim(), owner: owner.value, ip: ip.value.trim(), account_password: pw.value});
     download(await r.blob(), 'oneq-settings-' + name.value.trim() + '.enc.json');
     closeDialog();
@@ -178,10 +193,10 @@ function addNode(c) {
 
 function exportNode(c, n) {
   const pw = password();
-  openDialog('Settings for ' + (n.name || n.id.slice(0, 8)), 'download', [
+  openDialog('Settings for ' + (n.name || n.id.slice(0, 8)), 'download-simple', [
     h('div', {class: 'alert alert-warning small'}, 'Sets a new password on the account "' + n.owner + '": every device of that account has to use it afterwards. The file is encrypted with it: the client asks for it at import.'),
     field('New account password (min 8)', pw),
-  ], [], {label: 'Download', icon: 'download', run: async () => {
+  ], [], {label: 'Download', icon: 'download-simple', run: async () => {
     const r = await api('POST', cpath(c.name, '/nodes/' + n.id + '/export'), {account_password: pw.value});
     download(await r.blob(), 'oneq-settings-' + n.id.slice(0, 8) + '.enc.json');
     closeDialog();
@@ -232,23 +247,23 @@ async function editNode(comm, id) {
     } catch (e) { dialogError(e); }
   };
 
-  openDialog('Edit node', 'pc-display', [
+  openDialog('Edit node', 'desktop', [
     h('div', {class: 'mono text-secondary mb-2'}, id),
     field('Name', name), field('Owner', owner), field('IP', ip), field('MAC', mac), exit.row,
-    report ? h('div', {class: 'alert alert-info small py-2'}, icon('info-circle'), ' self-reported: ' + report) : null,
-    h('h4', {class: 'h6 mt-3'}, icon('signpost-split'), ' Networks routed through this node'),
+    report ? h('div', {class: 'alert alert-info small py-2'}, icon('info'), ' self-reported: ' + report) : null,
+    h('h4', {class: 'h6 mt-3'}, icon('signpost'), ' Networks routed through this node'),
     ...mine.map(r => h('div', {class: 'd-flex justify-content-between align-items-center mb-1'},
       h('span', {class: 'mono'}, r.cidr + '  (priority ' + r.prio + ')'),
-      iconBtn('danger', 'x-lg', 'Remove route', async () => {
+      iconBtn('danger', 'x', 'Remove route', async () => {
         try { await api('DELETE', cpath(comm, '/routes/' + r.cidr.replace('/', '_') + '?via=' + id)); await refresh(true); await editNode(comm, id); }
         catch (e) { dialogError(e); }
       }))),
-    h('div', {class: 'input-group input-group-sm'}, cidr, prio, button('outline-primary', 'plus-lg', 'Add', () => addRoute(cidr.value.trim()))),
+    h('div', {class: 'input-group input-group-sm'}, cidr, prio, button('outline-primary', 'plus', 'Add', () => addRoute(cidr.value.trim()))),
     suggestions.length ? h('div', {class: 'mt-2 small'}, 'It reports it could also route: ', suggestions.map(net => button('outline-info btn-sm me-1', 'plus', net, () => addRoute(net)))) : null,
-    h('details', {class: 'mt-3'}, h('summary', {class: 'fw-semibold'}, icon('send'), ' Push config now'),
+    h('details', {class: 'mt-3'}, h('summary', {class: 'fw-semibold'}, icon('paper-plane-tilt'), ' Push config now'),
       h('p', {class: 'small text-secondary mt-2'}, 'Sent live if the node is connected; not saved here and not retried. Blank fields are left alone. Changing relay URLs can strand the node.'),
       field('Device name override', pushName), field('Serial override', pushSerial), field('Relay URLs, one per line', pushRelays), pushExit.row,
-      button('outline-secondary', 'send', 'Push now', push), pushResult),
+      button('outline-secondary', 'paper-plane-tilt', 'Push now', push), pushResult),
   ], [], {label: 'Save', run: async () => {
     await api('PUT', cpath(comm, '/nodes/' + id), {name: name.value, owner: owner.value, ip: ip.value, mac: mac.value});
     closeDialog();
@@ -264,33 +279,33 @@ function usersTable(c) {
     const why = u.protected ? 'This account approves admin logins: it cannot be ' : null;
     const locked = !!(u.protected && me.community); // only the relay administrator touches it
     return h('tr', {class: u.disabled ? 'table-secondary' : null},
-      h('td', {class: 'fw-semibold'}, icon('person-circle'), ' ' + u.user, u.protected ? h('span', {class: 'ms-2'}, badge('warning', 'shield-check', 'login approver')) : null),
-      h('td', {}, u.role === 'admin' ? badge('danger', 'star-fill', 'admin') : badge('secondary', 'person', 'user')),
-      c.name === '' ? null : h('td', {}, badge('info', 'pc-display', u.nodes + ' / ' + u.max_nodes),
+      h('td', {class: 'fw-semibold'}, icon('user-circle'), ' ' + u.user, u.protected ? h('span', {class: 'ms-2'}, badge('warning', 'shield-check', 'login approver')) : null),
+      h('td', {}, u.role === 'admin' ? badge('danger', 'star', 'admin') : badge('secondary', 'user', 'user')),
+      c.name === '' ? null : h('td', {}, badge('info', 'desktop', u.nodes + ' / ' + u.max_nodes),
         h('div', {class: 'small text-secondary'}, owned.map(n => n.name || n.id.slice(0, 8)).join(', '))),
-      h('td', {}, u.disabled ? badge('secondary', 'slash-circle', 'disabled') : badge('success', 'check-lg', 'active'),
-        u.totp ? badge('primary', 'shield-lock', '2FA') : null),
+      h('td', {}, u.disabled ? badge('secondary', 'prohibit', 'disabled') : badge('success', 'check', 'active'),
+        u.totp ? badge('primary', 'shield-star', '2FA') : null),
       h('td', {class: 'actions'},
-        c.name === '' ? null : iconBtn('success', 'phone', 'Add a device: one-time setup code', () => enrollDevice(c, u), locked || u.disabled),
-        iconBtn('primary', 'pencil', 'Edit', () => userForm(c, u), locked),
+        c.name === '' ? null : iconBtn('success', 'device-mobile', 'Add a device: one-time setup code', () => enrollDevice(c, u), locked || u.disabled),
+        iconBtn('primary', 'pencil-simple', 'Edit', () => userForm(c, u), locked),
         iconBtn('secondary', 'key', 'Reset password', () => passwordForm(c, u), locked),
-        iconBtn('secondary', 'shield-x', 'Reset 2FA: a new QR code at the next login', () => confirmDelete('Reset 2FA',
+        iconBtn('secondary', 'shield-slash', 'Reset 2FA: a new QR code at the next login', () => confirmDelete('Reset 2FA',
           `Forget the authenticator of ${u.user}? A new QR code is shown at the next login.`,
           () => api('DELETE', cpath(c.name, '/users/' + enc(u.user) + '/totp'))), locked || !u.totp),
         u.disabled
-          ? iconBtn('success', 'play-fill', 'Enable', () => setDisabled(c, u, false))
-          : iconBtn('warning', 'pause-fill', why ? why + 'disabled' : 'Disable', () => setDisabled(c, u, true), u.protected),
-        iconBtn('danger', 'trash3', why ? why + 'deleted' : u.nodes ? 'Owns nodes: give them to another account first' : 'Delete',
+          ? iconBtn('success', 'play', 'Enable', () => setDisabled(c, u, false))
+          : iconBtn('warning', 'pause', why ? why + 'disabled' : 'Disable', () => setDisabled(c, u, true), u.protected),
+        iconBtn('danger', 'trash', why ? why + 'deleted' : u.nodes ? 'Owns nodes: give them to another account first' : 'Delete',
           () => confirmDelete('Delete user', c.name ? `Delete the user ${u.user} from ${c.name}?` : `Delete the administrator ${u.user}?`,
             () => api('DELETE', cpath(c.name, '/users/' + enc(u.user)))), u.protected || u.nodes > 0)));
   });
   return [table(c.name === '' ? ['user', 'role', 'state', ''] : ['user', 'role', 'nodes', 'state', ''], rows, 'No users yet: a community needs one before a node can join.'),
-    button('outline-success', 'person-plus-fill', 'New user', () => userForm(c, null)),
-    c.name === '' ? null : h('span', {class: 'write ms-2'}, button('outline-primary', 'people-fill', 'Add many users', () => bulkForm(c)))];
+    ...(c.name === '' ? [button('outline-success', 'user-plus', 'New user', () => userForm(c, null))] : [])];
 }
 function enrollDevice(c, u) {
-  const name = text('', {maxlength: 64, placeholder: 'the computer\'s own name'});
-  openDialog('Add a device for ' + u.user, 'phone', [
+  const reserved = c.reservations.find(r => r.owner === u.user);
+  const name = text(reserved ? reserved.name : '', {maxlength: 64, placeholder: 'the computer\'s own name'});
+  openDialog('Add a device for ' + u.user, 'device-mobile', [
     h('p', {class: 'small text-secondary'}, 'Makes a code that sets one device up: it works once, for 24 hours, and does not contain the password.'),
     field('Device name (optional)', name),
   ], [], {label: 'Make the code', icon: 'qr-code', run: async () => {
@@ -305,18 +320,18 @@ function showEnrollment(u, r) {
     h('div', {class: 'alert alert-warning small'}, 'Shown only now. Whoever has it can set one device up with this account\'s settings.'),
     r.windows ? h('div', {class: 'mb-3'},
       h('div', {class: 'row row-cols-3 g-2'}, [
-        ['windows', 'Windows, with the code', r.windows],
-        ['android2', 'Android', downloadURL + 'oneq-client-android-arm64.apk'],
-        ['apple', 'Mac Intel', downloadURL + 'oneq-client-macos-x64.tar.gz'],
-        ['apple', 'Mac Apple silicon', downloadURL + 'oneq-client-macos-arm64.tar.gz'],
-        ['ubuntu', 'Linux (Debian)', downloadURL + 'oneqclient_amd64.deb'],
+        ['windows-logo', 'Windows, with the code', r.windows],
+        ['android-logo', 'Android', downloadURL + 'oneq-client-android-arm64.apk'],
+        ['apple-logo', 'Mac Intel', downloadURL + 'oneq-client-macos-x64.tar.gz'],
+        ['apple-logo', 'Mac Apple silicon', downloadURL + 'oneq-client-macos-arm64.tar.gz'],
+        ['linux-logo', 'Linux (Debian)', downloadURL + 'oneqclient_amd64.deb'],
       ].map(([ico, label, href]) => h('div', {class: 'col'}, h('a', {class: 'btn btn-outline-primary w-100 h-100 d-flex flex-column align-items-center', href, rel: 'noopener noreferrer'},
-        h('i', {class: 'bi bi-' + ico + ' fs-2'}), h('span', {class: 'small'}, label))))),
+        h('i', {class: 'ph-duotone ph-' + ico + ' fs-2'}), h('span', {class: 'small'}, label))))),
       h('div', {class: 'small text-secondary mt-1'}, 'Do not rename the Windows file: the code is in its name.')) : null,
     h('p', {class: 'mb-1'}, 'Send this address to the user, or let the phone scan the QR code: the page has the installer and "Open in oneq".'),
     field('Setup page', value),
     h('div', {class: 'text-center'}, h('img', {src: r.qr, alt: 'QR code of the setup page', class: 'img-fluid'})),
-  ], [button('primary', 'clipboard', 'Copy the address', copy)]);
+  ], [button('primary', 'clipboard-text', 'Copy the address', copy)]);
 }
 async function setDisabled(c, u, disabled) {
   try {
@@ -327,7 +342,7 @@ async function setDisabled(c, u, disabled) {
 }
 function passwordForm(c, u) {
   const pw = password(), again = password();
-  openDialog('Reset password of ' + u.user, 'key-fill', [
+  openDialog('Reset password of ' + u.user, 'key', [
     h('div', {class: 'alert alert-warning small'}, 'Every device signed in with this user has to use the new password.'),
     field('New password (min 8)', pw), field('Repeat it', again),
   ], [], {label: 'Set password', icon: 'key', run: async () => {
@@ -363,7 +378,7 @@ function userForm(c, u) {
   noNodes();
   role.addEventListener('change', fillCommunities);
   comm.addEventListener('change', noNodes);
-  openDialog(u ? 'Edit user ' + u.user : 'New user', u ? 'person-gear' : 'person-plus-fill', [
+  openDialog(u ? 'Edit user ' + u.user : 'New user', u ? 'user-gear' : 'user-plus', [
     field('User name', name, u ? null : 'letters, digits and _ . @ -'),
     u ? null : field('Password (min 8)', pw),
     field('Role', role),
@@ -399,28 +414,28 @@ function pendingTable(c) {
     const name = text((n.device_name || '').replace(/[^A-Za-z0-9_.@-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64), {placeholder: 'node name'});
     return h('tr', {},
       h('td', {}, h('div', {class: 'fw-semibold'}, n.device_name || '(unnamed)'), h('div', {class: 'mono text-secondary'}, n.id.slice(0, 8) + (n.serial ? ' · ' + n.serial : ''))),
-      h('td', {}, n.exit_capable ? badge('warning', 'box-arrow-up-right', 'exit') : null, (n.routable_nets || []).map(net => badge('info', 'signpost', net))),
+      h('td', {}, n.exit_capable ? badge('warning', 'arrow-square-out', 'exit') : null, (n.routable_nets || []).map(net => badge('info', 'signpost', net))),
       h('td', {}, h('div', {class: 'input-group input-group-sm'}, owner, name)),
       h('td', {class: 'actions'},
-        iconBtn('success', 'check-lg', 'Approve', async () => {
+        iconBtn('success', 'check', 'Approve', async () => {
           if (!owner.value) return toast('Pick a user to own this node', 'danger');
           try { await api('POST', cpath(c.name, '/nodes/' + n.id + '/approve'), {owner: owner.value, name: name.value}); toast('Node approved'); await refresh(); }
           catch (e) { toast(e.message, 'danger'); }
         }),
-        iconBtn('danger', 'x-lg', 'Reject', () => confirmDelete('Reject node', 'Reject ' + (n.device_name || n.id.slice(0, 8)) + '?', () => api('DELETE', cpath(c.name, '/nodes/' + n.id))))));
+        iconBtn('danger', 'x', 'Reject', () => confirmDelete('Reject node', 'Reject ' + (n.device_name || n.id.slice(0, 8)) + '?', () => api('DELETE', cpath(c.name, '/nodes/' + n.id))))));
   });
   return [table(['device', 'reports', 'owner / name', ''], rows, 'Nothing is waiting for approval.')];
 }
 function routesTable(c) {
   const rows = c.routes.map(r => h('tr', {},
-    h('td', {class: 'mono'}, r.cidr), h('td', {}, badge('primary', 'hdd-network', nodeLabel(c, r.via))), h('td', {}, String(r.prio)),
-    h('td', {class: 'actions'}, iconBtn('danger', 'trash3', 'Remove', () => confirmDelete('Remove route', `Remove ${r.cidr} via ${nodeLabel(c, r.via)}?`,
+    h('td', {class: 'mono'}, r.cidr), h('td', {}, badge('primary', 'network', nodeLabel(c, r.via))), h('td', {}, String(r.prio)),
+    h('td', {class: 'actions'}, iconBtn('danger', 'trash', 'Remove', () => confirmDelete('Remove route', `Remove ${r.cidr} via ${nodeLabel(c, r.via)}?`,
       () => api('DELETE', cpath(c.name, '/routes/' + r.cidr.replace('/', '_') + '?via=' + r.via)))))));
   return [table(['network', 'through', 'priority', ''], rows, "No routed networks. Add them from a node's edit window.")];
 }
 
 function table(heads, rows, empty) {
-  if (!rows.length) return h('p', {class: 'text-secondary'}, icon('inbox'), ' ' + empty);
+  if (!rows.length) return h('p', {class: 'text-secondary'}, icon('tray'), ' ' + empty);
   // on a phone each row becomes a block, every value under the name of its column
   for (const row of rows) [...row.children].forEach((td, i) => td.setAttribute('data-label', heads[i] || ''));
   return h('div', {class: 'table-responsive'}, h('table', {class: 'table table-hover stack'},
@@ -431,56 +446,103 @@ function table(heads, rows, empty) {
 function bulkForm(c) {
   const prefix = text('', {placeholder: 'pc-', maxlength: 56}), count = number(10, 1, 200);
   const role = select(['user', 'admin'], 'user'), max = number(5, 0, 10000);
-  openDialog('Add many users to ' + c.name, 'people-fill', [
+  const nodes = h('input', {type: 'checkbox', class: 'form-check-input', id: 'bulkNodes'});
+  const nodePrefix = text('', {placeholder: 'same as the user names', maxlength: 56});
+  const nodeField = field('Node name prefix', nodePrefix, 'numbered like the users: each user gets the node with the same number');
+  nodeField.classList.add('d-none');
+  nodes.addEventListener('change', () => nodeField.classList.toggle('d-none', !nodes.checked));
+  openDialog('Add many users to ' + c.name, 'users-three', [
     field('Name prefix', prefix, 'numbered: pc-001, pc-002…'),
     field('How many (1-200)', count), field('Role', role), field('Maximum nodes each', max),
+    h('div', {class: 'form-check mb-3'}, nodes, h('label', {class: 'form-check-label', for: 'bulkNodes'}, 'Also create a node for each user')),
+    nodeField,
   ], [], {label: 'Create', run: async () => {
     const d = await (await api('POST', cpath(c.name, '/users/bulk'),
-      {prefix: prefix.value.trim(), count: Number(count.value), role: role.value, max_nodes: Number(max.value)})).json();
-    const csv = ['community,user,password', ...d.users.map(u => [c.name, u.user, u.password].join(','))].join('\r\n') + '\r\n';
+      {prefix: prefix.value.trim(), count: Number(count.value), role: role.value, max_nodes: Number(max.value),
+        nodes: nodes.checked, node_prefix: nodePrefix.value.trim()})).json();
+    const cols = d.users.some(u => u.node) ? ['user', 'password', 'node', 'ip'] : ['user', 'password'];
+    const csv = [['community', ...cols].join(','), ...d.users.map(u => [c.name, ...cols.map(k => u[k] || '')].join(','))].join('\r\n') + '\r\n';
     const save = () => download(new Blob([csv], {type: 'text/csv'}), c.name + '-users.csv');
     openTabs[c.name] = 'users';
     await refresh(true);
-    openDialog(d.users.length + ' users created', 'check-circle-fill', [
+    openDialog(d.users.length + ' users created', 'check-circle', [
       d.users.length < d.requested ? h('div', {class: 'alert alert-danger'}, `Only ${d.users.length} of ${d.requested} were created.`) : null,
       h('div', {class: 'alert alert-warning'}, 'The passwords are shown only now. Download the file, hand each person their own line and then delete it.'),
-      table(['user', 'password'], d.users.map(u => h('tr', {}, h('td', {}, u.user), h('td', {class: 'mono'}, u.password))), ''),
-    ], [button('primary', 'filetype-csv', 'Download CSV', save)]);
+      table(cols, d.users.map(u => h('tr', {}, cols.map(k => h('td', {class: k === 'password' ? 'mono' : ''}, u[k] || '')))), ''),
+    ], [button('primary', 'file-csv', 'Download CSV', save)]);
   }});
 }
 // the accounts without a community (shown to relay administrators once there is one)
 function adminsCard(users) {
   const c = {name: '', users: users.map(u => Object.assign({nodes: 0, max_nodes: 0}, u)), nodes: []};
   return h('div', {class: 'card comm mb-3'},
-    h('div', {class: 'card-header'}, h('h3', {class: 'h5 mb-0'}, icon('shield-lock'), ' Relay administrators')),
+    h('div', {class: 'card-header'}, h('h3', {class: 'h5 mb-0'}, icon('shield-star'), ' Relay administrators')),
     h('div', {class: 'card-body'}, usersTable(c).flat()));
+}
+
+// ------------------------------------------------------------------ devices with no settings yet
+function waitingCard(devices) {
+  const rows = devices.map(d => h('tr', {},
+    h('td', {class: 'mono fw-semibold'}, d.code), h('td', {}, d.name || '(no name)'), h('td', {}, d.os), h('td', {class: 'mono'}, d.ip),
+    h('td', {class: 'actions'}, iconBtn('success', 'paper-plane-tilt', 'Send settings', () => pushForm(d)))));
+  return h('div', {class: 'card comm mb-3'},
+    h('div', {class: 'card-header'}, h('h3', {class: 'h5 mb-0'}, icon('hourglass-medium'), ' Devices waiting for settings'),
+      h('div', {class: 'small text-secondary'}, 'A new client shows its code on screen: check it before sending.')),
+    h('div', {class: 'card-body'}, table(['code', 'computer', 'system', 'address', ''], rows, '')));
+}
+function pushForm(d) {
+  const targets = communities.flatMap(c => c.users.filter(u => !u.disabled).map(u => ({c, u: u.user})));
+  const who = select(targets.map(t => t.c.name + ' / ' + t.u), targets[0] && targets[0].c.name + ' / ' + targets[0].u);
+  const name = text('', {maxlength: 64, placeholder: 'the computer\'s own name'});
+  const target = () => targets.find(t => t.c.name + ' / ' + t.u === who.value);
+  const reserved = () => { const t = target(); const r = t && t.c.reservations.find(x => x.owner === t.u); name.value = r ? r.name : ''; };
+  who.addEventListener('change', reserved);
+  reserved();
+  openDialog('Send settings to ' + (d.name || d.code), 'paper-plane-tilt', [
+    h('p', {class: 'small text-secondary'}, `The device with code ${d.code} (${d.ip}) gets the settings of this account, without the password.`),
+    field('Community / user', who), field('Device name (optional)', name),
+  ], [], {label: 'Send', icon: 'paper-plane-tilt', run: async () => {
+    const t = target();
+    if (!t) throw new Error('there is no account to send');
+    await api('POST', cpath(t.c.name, '/users/' + enc(t.u) + '/push'), {device: d.id, name: name.value.trim()});
+    closeDialog();
+    toast('Settings sent: the device takes them in a few seconds');
+    await refresh();
+  }});
 }
 
 // ------------------------------------------------------------------ page
 function communityCard(c) {
   const tabs = [
-    ['nodes', 'pc-display', 'Nodes', c.nodes.filter(n => !n.pending).length, nodesTable],
-    ['users', 'people-fill', 'Users', c.users.length, usersTable],
-    ['routes', 'signpost-split', 'Routes', c.routes.length, routesTable],
-    ['pending', 'bell-fill', 'Pending', c.nodes.filter(n => n.pending).length, pendingTable],
+    ['nodes', 'desktop', 'Nodes', c.nodes.filter(n => !n.pending).length, nodesTable],
+    ['users', 'users-three', 'Users', c.users.length, usersTable],
+    ['routes', 'signpost', 'Routes', c.routes.length, routesTable],
+    ['pending', 'bell-ringing', 'Pending', c.nodes.filter(n => n.pending).length, pendingTable],
   ];
   const body = h('div', {class: 'card-body'});
   const nav = h('ul', {class: 'nav nav-tabs card-header-tabs mt-2'});
+  const nodeTools = h('li', {class: 'nav-item tab-tools ms-auto write'},
+    iconBtn('success', 'plus', 'Add node', () => addNode(c)), iconBtn('success', 'stack-plus', 'Add many nodes', () => bulkNodeForm(c)));
+  const userTools = h('li', {class: 'nav-item tab-tools ms-auto write'},
+    iconBtn('primary', 'user-plus', 'New user', () => userForm(c, null)), iconBtn('primary', 'users-three', 'Add many users', () => bulkForm(c)));
   const show = key => {
     openTabs[c.name] = key;
+    nodeTools.classList.toggle('d-none', key !== 'nodes');
+    userTools.classList.toggle('d-none', key !== 'users');
     body.replaceChildren(...tabs.find(t => t[0] === key)[4](c).flat());
     for (const a of nav.querySelectorAll('button')) a.classList.toggle('active', a.dataset.tab === key);
   };
   for (const [key, ico, label, count] of tabs) nav.append(h('li', {class: 'nav-item'},
     h('button', {type: 'button', class: 'nav-link', 'data-tab': key, on: {click: () => show(key)}}, icon(ico), ' ' + label + ' ',
       badge(key === 'pending' && count ? 'warning' : 'secondary', null, count))));
+  nav.append(nodeTools, userTools);
   const toggle = h('button', {type: 'button', class: 'btn btn-sm btn-light fold-btn', on: {click: () => fold(!folded.has(c.name))}});
   const fold = closed => {
     if (closed) folded.add(c.name); else folded.delete(c.name);
     saveFolded();
     body.classList.toggle('d-none', closed);
     nav.classList.toggle('d-none', closed);
-    toggle.replaceChildren(icon(closed ? 'chevron-right' : 'chevron-down'));
+    toggle.replaceChildren(icon(closed ? 'caret-right' : 'caret-down'));
     toggle.setAttribute('aria-expanded', String(!closed));
     toggle.setAttribute('aria-label', (closed ? 'Expand ' : 'Collapse ') + c.name);
   };
@@ -488,17 +550,16 @@ function communityCard(c) {
     h('div', {class: 'card-header'},
       h('div', {class: 'd-flex flex-wrap align-items-center gap-3'},
         toggle,
-        h('span', {class: 'comm-icon'}, icon('diagram-3')),
+        h('span', {class: 'comm-icon'}, icon('tree-structure')),
         h('div', {class: 'me-auto'}, h('h3', {class: 'h5 mb-1 fold-title', on: {click: () => fold(!folded.has(c.name))}}, c.name),
-          badge('secondary', 'hdd-network', c.subnet), badge('secondary', 'arrows-expand', 'MTU ' + c.mtu), badge('secondary', 'people', 'max ' + c.max_nodes),
-          badge('success', 'wifi', c.nodes.filter(n => n.online).length + ' online'),
-          badge('secondary', 'people', c.users.length + ' users'), badge('secondary', 'pc-display', c.nodes.filter(n => !n.pending).length + ' nodes'),
-          c.nodes.some(n => n.pending) ? badge('warning', 'bell-fill', c.nodes.filter(n => n.pending).length + ' pending') : null),
+          badge('secondary', 'network', c.subnet), badge('secondary', 'arrows-out-line-vertical', 'MTU ' + c.mtu), badge('secondary', 'users-three', 'max ' + c.max_nodes),
+          badge('success', 'wifi-high', c.nodes.filter(n => n.online).length + ' online'),
+          badge('secondary', 'users-three', c.users.length + ' users'), badge('secondary', 'desktop', c.nodes.filter(n => !n.pending).length + ' nodes'),
+          c.nodes.some(n => n.pending) ? badge('warning', 'bell-ringing', c.nodes.filter(n => n.pending).length + ' pending') : null),
         h('div', {},
-          h('span', {class: 'write'}, iconBtn('primary', 'person-plus', 'New user', () => userForm(c, null)), ' '),
           h('span', {class: 'global-only'},
-          iconBtn('primary', 'pencil', 'Edit community', () => communityForm(c)), ' ',
-          iconBtn('danger', 'trash3', c.protected ? 'This relay needs this community: it cannot be deleted' : 'Delete community', () => deleteCommunity(c), c.protected)))),
+          iconBtn('primary', 'pencil-simple', 'Edit community', () => communityForm(c)), ' ',
+          iconBtn('danger', 'trash', c.protected ? 'This relay needs this community: it cannot be deleted' : 'Delete community', () => deleteCommunity(c), c.protected)))),
       nav),
     body);
   show(openTabs[c.name] || 'nodes');
@@ -527,17 +588,19 @@ async function refresh(keepDialog, auto) {
   const comms = await Promise.all(d.communities.map(c => loadCommunity(c.name)));
   comms.sort((a, b) => a.name.localeCompare(b.name));
   const admins = me.community ? [] : (await (await api('GET', 'admins')).json()).users || [];
-  const data = JSON.stringify([comms, admins]);
+  const devices = (await (await api('GET', 'waiting')).json()).devices || [];
+  const data = JSON.stringify([comms, admins, devices]);
   if (load !== loads || (auto && (data === shown || $('dlg').open))) return;
   shown = data;
   const nodes = comms.flatMap(c => c.nodes);
   $('stats').replaceChildren(
-    stat('primary', 'diagram-3', comms.length, 'communities'),
-    stat('info', 'pc-display', nodes.filter(n => !n.pending).length, 'nodes'),
-    stat('success', 'wifi', nodes.filter(n => n.online).length, 'online here'),
-    stat('warning', 'people', comms.reduce((sum, c) => sum + c.users.length, 0), 'users'));
+    stat('primary', 'tree-structure', comms.length, 'communities'),
+    stat('info', 'desktop', nodes.filter(n => !n.pending).length, 'nodes'),
+    stat('success', 'wifi-high', nodes.filter(n => n.online).length, 'online here'),
+    stat('warning', 'users-three', comms.reduce((sum, c) => sum + c.users.length, 0), 'users'));
   communities = comms;
   relayAdmins = admins;
+  $('waiting').replaceChildren(...(devices.length ? [waitingCard(devices)] : []));
   const scrolled = [...$('comms').querySelectorAll('.table-responsive')].map(t => t.scrollLeft);
   showCards();
   $('comms').querySelectorAll('.table-responsive').forEach((t, i) => { t.scrollLeft = scrolled[i] || 0; });
@@ -627,24 +690,24 @@ $('collapseBtn').addEventListener('click', () => {
 // ------------------------------------------------------------------ downloads
 // file names are those written by packaging/make-downloads.sh
 const DOWNLOADS = [
-  ['windows', 'Windows (x64)', [['Client', 'oneq-client-windows-x64.msi'], ['Relay', 'oneqrelay-windows-amd64.exe'], ['Relay (ARM64)', 'oneqrelay-windows-arm64.exe']]],
-  ['apple', 'macOS', [['Client, Intel', 'oneq-client-macos-x64.tar.gz'], ['Client, Apple Silicon', 'oneq-client-macos-arm64.tar.gz'],
+  ['windows-logo', 'Windows (x64)', [['Client', 'oneq-client-windows-x64.msi'], ['Relay', 'oneqrelay-windows-amd64.exe'], ['Relay (ARM64)', 'oneqrelay-windows-arm64.exe']]],
+  ['apple-logo', 'macOS', [['Client, Intel', 'oneq-client-macos-x64.tar.gz'], ['Client, Apple Silicon', 'oneq-client-macos-arm64.tar.gz'],
     ['Relay, Intel', 'oneqrelay-macos-amd64'], ['Relay, Apple Silicon', 'oneqrelay-macos-arm64']]],
-  ['ubuntu', 'Linux (Debian 13)', [['Client .deb', 'oneqclient_amd64.deb'], ['Relay .deb', 'oneqrelay_amd64.deb'], ['Node .deb', 'oneqnode_amd64.deb'],
+  ['linux-logo', 'Linux (Debian 13)', [['Client .deb', 'oneqclient_amd64.deb'], ['Relay .deb', 'oneqrelay_amd64.deb'], ['Node .deb', 'oneqnode_amd64.deb'],
     ['Relay, x86-64', 'oneqrelay-linux-amd64'], ['Relay, ARM64', 'oneqrelay-linux-arm64'], ['Node, x86-64', 'oneqnode-linux-amd64'], ['Node, ARM64', 'oneqnode-linux-arm64']]],
-  ['android', 'Android (ARM64)', [['Client .apk', 'oneq-client-android-arm64.apk']]],
-  ['browser-chrome', 'Browser extension', [['Chrome, Edge, Brave', 'oneq-browser-chromium.zip'], ['Firefox', 'oneq-browser-firefox.zip']]],
+  ['android-logo', 'Android (ARM64)', [['Client .apk', 'oneq-client-android-arm64.apk']]],
+  ['puzzle-piece', 'Browser extension', [['Chrome, Edge, Brave', 'oneq-browser-chromium.zip'], ['Firefox', 'oneq-browser-firefox.zip']]],
 ];
 const MANUAL = 'https://git.1q.ro/ad-go/oneq/src/branch/main/docs/manual.md';
 let downloadURL = '';
 const link = (href, ...children) => h('a', {href, target: '_blank', rel: 'noopener noreferrer'}, ...children);
 function showDownloads() {
-  openDialog('Downloads', 'download', [
+  openDialog('Downloads', 'download-simple', [
     ...DOWNLOADS.map(([ico, os, files]) => h('div', {class: 'mb-3'},
       h('h4', {class: 'h6'}, icon(ico), ' ' + os),
       h('div', {class: 'list-group'}, files.map(([label, file]) => h('a', {class: 'list-group-item list-group-item-action d-flex justify-content-between gap-2',
         href: downloadURL + file, rel: 'noopener noreferrer'}, h('span', {}, label), h('span', {class: 'mono text-secondary text-break'}, file)))))),
-    h('p', {class: 'mb-0'}, link(MANUAL, icon('book'), ' Installation and setup manual'), ' · ', link(downloadURL + 'SHA256SUMS', 'SHA256SUMS')),
+    h('p', {class: 'mb-0'}, link(MANUAL, icon('book-open'), ' Installation and setup manual'), ' · ', link(downloadURL + 'SHA256SUMS', 'SHA256SUMS')),
   ], []);
 }
 $('dlBtn').addEventListener('click', showDownloads);

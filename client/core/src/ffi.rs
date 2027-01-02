@@ -263,6 +263,15 @@ pub extern "C" fn oneq_enroll_json(link: *const c_char) -> *mut c_char {
     })
 }
 
+/// For a device with no settings: one question to the setup relays (enroll::wait_once). The text is JSON.
+#[no_mangle]
+pub extern "C" fn oneq_waiting_json(name: *const c_char) -> *mut c_char {
+    text_result(match cstr(name) {
+        Some(n) => crate::enroll::wait_blocking(&n),
+        None => Err(anyhow::anyhow!("missing input")),
+    })
+}
+
 /// Reads a secret file of the app (sealing it if it is still plain): `{"ok":true,"text"}`. Free with `oneq_free_string`.
 #[no_mangle]
 pub extern "C" fn oneq_secret_read_json(path: *const c_char) -> *mut c_char {

@@ -1,19 +1,19 @@
 # build
 
-Aici se adună pachetele construite. Nu sunt în git: se publică în directorul de descărcări și în depozitul apt.
+The built packages are collected here. They are not in git: they are published to the downloads directory and the apt repository.
 
-| Director | Conținut | Construit cu |
+| Directory | Contents | Built with |
 |---|---|---|
-| `windows/` | `oneq-node-windows-x64.msi` | `cargo build --release -p oneq-core` și `flutter build windows --release` în `client/`, apoi `client/windows/build-msi.py` |
-| `macos/` | `oneq-node-macos-{arm64,x64}.tar.gz` | `client/macos/cross-build.sh` (rulează singur: rescrie temporar `core/Cargo.toml`) |
+| `windows/` | `oneq-node-windows-x64.msi` | `cargo build --release -p oneq-core` and `flutter build windows --release` in `client/`, then `client/windows/build-msi.py` |
+| `macos/` | `oneq-node-macos-{arm64,x64}.tar.gz` | `client/macos/cross-build.sh` (run it alone: it temporarily rewrites `core/Cargo.toml`) |
 | `android/` | `app-release.apk` | `cargo ndk` + `flutter build apk --release` |
-| `debian/` | `oneqclient`, `oneqrelay`, `oneqnode` | `packaging/build-debs.sh BINDIR build/debian` pe Debian 13 |
-| `browser/` | extensiile Chromium și Firefox | `client/browser/build-store.py` |
+| `debian/` | `oneqclient`, `oneqrelay`, `oneqnode` | `packaging/build-debs.sh BINDIR build/debian` on Debian 13 |
+| `browser/` | the Chromium and Firefox extensions | `client/browser/build-store.py` |
 
-Publicare:
+Publishing:
 
-    bash build/collect.sh                      # adună pachetele și scrie build/SHA256SUMS
-    bash packaging/make-downloads.sh OUT       # toate fișierele de descărcat, cu releul și nodul compilate pentru fiecare sistem
-    reprepro -b REPO includedeb trixie build/debian/PACHET.deb    # pe gazda depozitului apt
+    bash build/collect.sh                      # collects the packages and writes build/SHA256SUMS
+    bash packaging/make-downloads.sh OUT       # all the downloadable files, with relay and node compiled for each system
+    reprepro -b REPO includedeb trixie build/debian/PACKAGE.deb    # on the apt repository host
 
-Conținutul lui `OUT` se copiază în directorul servit la adresa din `-download-url`.
+The contents of `OUT` are copied to the directory served at the `-download-url` address.

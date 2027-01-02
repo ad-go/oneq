@@ -11,6 +11,8 @@ body { background: #f6f7f9; color: #1f2937; min-height: 100vh; font-size: .925re
 .comm-icon { display: inline-flex; align-items: center; justify-content: center; width: 2.4rem; height: 2.4rem; border-radius: .5rem; background: #eff6ff; color: #1d4ed8; font-size: 1.15rem; }
 .comm .nav-link { color: #6b7280; }
 .comm .nav-link.active { color: #1d4ed8; font-weight: 600; }
+.comm .card-header-tabs .nav-item { display: flex; align-items: center; }
+.tab-tools { display: inline-flex; gap: .25rem; padding-bottom: .25rem; }
 td, th { vertical-align: middle; }
 th { font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: #6b7280; }
 .mono { font-family: var(--bs-font-monospace); font-size: .82rem; }

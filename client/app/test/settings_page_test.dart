@@ -14,9 +14,7 @@ void main() {
   testWidgets('with nothing set up only the import is offered', (t) async {
     await open(t, OneqController());
     expect(find.text('Import from file…'), findsOneWidget);
-    expect(find.text('Paste from clipboard'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    expect(find.text('Copy to clipboard'), findsNothing);
     expect(find.text('Save'), findsNothing);
   });
 
@@ -27,8 +25,7 @@ void main() {
       ..community = 'lan'
       ..user = 'alice';
     await open(t, c);
-    expect(find.text('Copy to clipboard'), findsOneWidget);
+    expect(find.text('Export to file…'), findsOneWidget);
     expect(find.text('Import from file…'), findsNothing);
-    expect(find.text('Paste from clipboard'), findsNothing);
   });
 }

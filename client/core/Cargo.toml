@@ -1,6 +1,6 @@
 [package]
 name = "oneq-core"
-version = "0.0.14"
+version = "0.0.17"
 edition = "2021"
 description = "Client core of the oneq post-quantum mesh: protocol, registry client, relay, L3-over-L2 adapter"
 license = "Apache-2.0"

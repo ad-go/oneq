@@ -66,6 +66,46 @@ pub async fn fetch(text: &str) -> Result<String> {
     Ok(v.to_string())
 }
 
+/// The relays a device with no settings announces itself to, so that /admin on any of them shows it.
+const SETUP_RELAYS: [&str; 3] = ["x.1q.ro", "y.1q.ro", "z.1q.ro"];
+
+/// This run's identity in the waiting list: only its holder is handed what an administrator sends.
+fn waiting_token() -> Result<&'static str> {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if TOKEN.get().is_none() {
+        let mut b = [0u8; 32];
+        aws_lc_rs::rand::fill(&mut b).map_err(|_| anyhow!("no randomness"))?;
+        let _ = TOKEN.set(hex::encode(b));
+    }
+    Ok(TOKEN.get().map(String::as_str).unwrap_or_default())
+}
+
+/// One question to every setup relay: {"settings": file text} once an administrator sent them from /admin,
+/// else {"code"}, the short code this device is listed under.
+pub async fn wait_once(name: &str) -> Result<Value> {
+    let tls = crate::tls::client_config(None)?;
+    let body = json!({ "token": waiting_token()?, "name": name, "os": std::env::consts::OS }).to_string();
+    let mut code = None;
+    for host in SETUP_RELAYS {
+        let url = format!("https://{host}");
+        let ask = crate::control::http_request(&tls, &url, "POST", "/v1/waiting", None, Some(&body));
+        let Ok(Ok((status, answer))) = tokio::time::timeout(Duration::from_secs(4), ask).await else { continue };
+        let Ok(v) = serde_json::from_slice::<Value>(&answer) else { continue };
+        if status == 200 && v["format"] == "oneq-settings" && v["version"] == 1 && v["settings"].is_object() {
+            return Ok(json!({ "settings": v.to_string() }));
+        }
+        if status == 202 {
+            code = v["code"].as_str().map(String::from);
+        }
+    }
+    code.map(|c| json!({ "code": c })).ok_or_else(|| anyhow!("no relay answered"))
+}
+
+pub fn wait_blocking(name: &str) -> Result<String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(wait_once(name)).map(|v| v.to_string())
+}
+
 pub fn fetch_blocking(text: &str) -> Result<String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async { tokio::time::timeout(Duration::from_secs(30), fetch(text)).await.map_err(|_| anyhow!("the relay did not answer"))? })

@@ -237,6 +237,18 @@ class OneqCore {
     });
   }
 
+  /// One question to the setup relays for a device with no settings: JSON with "code" or "settings".
+  static Future<String> waiting(String name) => _textCall(() {
+        final lib = _open();
+        final f = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>), Pointer<Utf8> Function(Pointer<Utf8>)>('oneq_waiting_json');
+        final n = name.toNativeUtf8();
+        try {
+          return jsonDecode(_takeString(lib, f(n))) as Map<String, dynamic>;
+        } finally {
+          malloc.free(n);
+        }
+      });
+
   /// The settings file a one-time enrollment link (or installer name) stands for.
   static Future<String> enroll(String link) => _textCall(() {
         final lib = _open();

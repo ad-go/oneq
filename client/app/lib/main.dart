@@ -28,6 +28,7 @@ Future<void> main(List<String> args) async {
   appTitle = 'oneq ${(await PackageInfo.fromPlatform()).version}';
   await controller.load();
   await controller.attach();
+  controller.startWaiting();
   if (isDesktop) {
     await windowManager.ensureInitialized();
     await windowManager.setPreventClose(true); // the close button hides the window; the tray keeps the app alive
@@ -52,6 +53,7 @@ class TrayHandler with TrayListener, WindowListener {
   String _icon = '';
   String _menuSig = '';
   final Set<String> _seenLogins = {};
+  bool _loginWaiting = false;
 
   static void start() {
     trayManager.addListener(_i);
@@ -71,6 +73,13 @@ class TrayHandler with TrayListener, WindowListener {
     if (fresh.isNotEmpty) {
       navigatorKey.currentState?.popUntil((r) => r.isFirst); // the request is shown on the first page
       await _show();
+    }
+    // answered on another device, or expired: nothing left to ask, so the window goes away
+    final waiting = controller.snap?.approvals;
+    if (waiting != null) {
+      final gone = _loginWaiting && waiting.isEmpty;
+      _loginWaiting = waiting.isNotEmpty;
+      if (gone) await windowManager.hide();
     }
     final ext = Platform.isWindows ? 'ico' : 'png';
     final icon = 'assets/tray_$_state.$ext';
@@ -185,7 +194,7 @@ class _ExitNodeSelector extends StatelessWidget {
                   title: Text(p.name),
                   subtitle: Text('${p.ip}${p.publicIp.isNotEmpty ? "  ·  ${p.publicIp}" : ""}${p.rtt != null ? "  ·  ${p.rtt!.round()} ms" : ""}'),
                   trailing: Icon(
-                    p.session ? Icons.lock : Icons.lock_open,
+                    p.session ? Icons.lock_rounded : Icons.lock_open_rounded,
                     size: 16,
                     color: p.session ? Colors.green : (p.online ? Colors.orange : Colors.grey),
                   ),
@@ -332,10 +341,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             padding: const EdgeInsets.only(right: 4),
             child: Tooltip(
               message: s?.state ?? 'starting',
-              child: Icon(Icons.circle, size: 14, color: s?.state == 'connected' ? Colors.green : Colors.orange),
+              child: Icon(Icons.circle_rounded, size: 14, color: s?.state == 'connected' ? Colors.green : Colors.orange),
             ),
           ),
-        IconButton(tooltip: 'Settings', icon: const Icon(Icons.settings), onPressed: _openSettings),
+        IconButton(tooltip: 'Settings', icon: const Icon(Icons.settings_rounded), onPressed: _openSettings),
       ]),
       body: SafeArea(
         child: ListView(padding: const EdgeInsets.all(16), children: [
@@ -345,7 +354,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (!configured)
               Card(
                 child: ListTile(
-                  leading: const Icon(Icons.info_outline),
+                  leading: const Icon(Icons.info_rounded),
                   title: const Text('Set up the connection'),
                   subtitle: const Text('Open Settings to import a settings file.'),
                   onTap: _openSettings,
@@ -357,7 +366,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   title: Text('${c.settings.user} @ ${c.settings.community}'),
                   subtitle: Text(c.settings.relayList.join('\n')),
                   isThreeLine: c.settings.relayList.length > 1,
-                  trailing: IconButton(icon: const Icon(Icons.edit), onPressed: _openSettings),
+                  trailing: IconButton(icon: const Icon(Icons.edit_rounded), onPressed: _openSettings),
                 ),
               ),
             const SizedBox(height: 12),
@@ -377,7 +386,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             onPressed: c.busy ? null : (c.active ? c.disconnect : c.connect),
             icon: c.busy
                 ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : Icon(c.active ? Icons.link_off : Icons.link),
+                : Icon(c.active ? Icons.link_off_rounded : Icons.link_rounded),
             label: Text(c.active ? 'Disconnect' : 'Connect'),
           ),
           if (c.active && s != null) ...[
@@ -401,18 +410,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ListTile(
                       dense: true,
                       leading: Icon(
-                        r == s.relayUrl && s.relayConnected ? Icons.cloud_done : Icons.cloud_queue,
+                        r == s.relayUrl && s.relayConnected ? Icons.cloud_done_rounded : Icons.cloud_queue_rounded,
                         color: r == s.relayUrl && s.relayConnected ? Colors.green : Colors.grey,
                       ),
                       title: Text(r),
                       subtitle: Text(r == s.relayUrl ? (s.relayConnected ? 'Connected' : 'Disconnected') : 'Standby'),
-                      trailing: r == c.settings.relayList.first ? const Icon(Icons.vertical_align_top, size: 18) : null,
+                      trailing: r == c.settings.relayList.first ? const Icon(Icons.vertical_align_top_rounded, size: 18) : null,
                       onTap: c.busy || r == c.settings.relayList.first ? null : () => c.preferRelay(r),
                     ),
                   if (s.natType.isNotEmpty)
                     ListTile(
                       dense: true,
-                      leading: const Icon(Icons.router),
+                      leading: const Icon(Icons.router_rounded),
                       title: Text('NAT: ${s.natType}'),
                       subtitle: Text([
                         if (s.natPublic.isNotEmpty) 'public ${s.natPublic}',
@@ -460,7 +469,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             for (final p in s.peers)
               ListTile(
                 dense: true,
-                leading: Icon(p.session ? Icons.lock : Icons.lock_open,
+                leading: Icon(p.session ? Icons.lock_rounded : Icons.lock_open_rounded,
                     color: p.session ? Colors.green : (p.online ? Colors.orange : Colors.grey)),
                 title: Text(p.name),
                 subtitle: Text(p.ip),

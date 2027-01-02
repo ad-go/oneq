@@ -926,7 +926,7 @@ func handleAdminComm(store *Store, reg *registry, protected ...string) http.Hand
 	}
 }
 
-// The page is plain files built into the binary (static/): Bootstrap and Bootstrap Icons (MIT, licences next to
+// The page is plain files built into the binary (static/): Bootstrap and Phosphor icons (MIT, licences next to
 // them) plus our own CSS and script. Nothing is loaded from another host, and the Content-Security-Policy
 // forbids it, as it forbids inline script.
 //

@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>oneq: set up this device</title>
 <link rel="stylesheet" href="/admin/static/bootstrap.min.css">
-<link rel="stylesheet" href="/admin/static/bootstrap-icons.min.css">
+<link rel="stylesheet" href="/admin/static/icons.css">
 <link rel="stylesheet" href="/admin/static/admin.css">
 </head>
 <body>
 <nav class="navbar brandbar"><div class="container-xl">
-  <span class="navbar-brand text-white fw-semibold"><i class="bi bi-broadcast-pin me-2"></i>oneq</span>
+  <span class="navbar-brand text-white fw-semibold"><i class="ph-duotone ph-broadcast me-2"></i>oneq</span>
 </div></nav>
 <main class="container py-4 login mx-auto">
   <div id="bad" class="alert alert-danger d-none">This address carries no setup code. Ask your administrator for a new one.</div>
@@ -21,10 +21,10 @@
     <div id="installers" class="row row-cols-3 g-2"></div>
     <h2 class="h6 mt-4">2. Set it up</h2>
     <p id="windowsHelp" class="d-none">Run the installer without renaming it, open oneq, accept the relay and type your password.</p>
-    <a id="open" class="btn btn-success w-100 mb-2 d-none"><i class="bi bi-box-arrow-up-right me-1"></i>Open in oneq</a>
-    <button id="copy" type="button" class="btn btn-outline-primary w-100"><i class="bi bi-clipboard me-1"></i>Copy the link</button>
+    <a id="open" class="btn btn-success w-100 mb-2 d-none"><i class="ph-duotone ph-arrow-square-out me-1"></i>Open in oneq</a>
+    <button id="copy" type="button" class="btn btn-outline-primary w-100"><i class="ph-duotone ph-clipboard-text me-1"></i>Copy the link</button>
     <input id="link" class="form-control mono mt-2" readonly aria-label="setup link">
-    <p class="small text-secondary mt-2">If "Open in oneq" does nothing, copy the link and use "Paste from clipboard" in oneq. Linux: oneqclient enroll &lt;link&gt;. The code works once.</p>
+    <p class="small text-secondary mt-2">If "Open in oneq" does nothing, open oneq: an administrator can send the settings to the code it shows. Linux: oneqclient enroll &lt;link&gt;. The code works once.</p>
   </div>
 </main>
 <script src="/admin/static/device.js"></script>

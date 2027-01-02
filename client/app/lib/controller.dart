@@ -539,11 +539,50 @@ class OneqController extends ChangeNotifier {
   /// Takes over the settings an enrollment link stands for; the password stays for the user to type.
   Future<String> enroll(String link) async {
     if (active) throw const FormatException('Disconnect before setting up again.');
-    final m = jsonDecode(await OneqCore.enroll(link)) as Map<String, dynamic>;
+    await _takeSettings(await OneqCore.enroll(link));
+    return 'This device is set up. Type your password and connect.';
+  }
+
+  Future<void> _takeSettings(String file) async {
+    final m = jsonDecode(file) as Map<String, dynamic>;
     settings = Settings.fromJson((m['settings'] as Map).cast<String, dynamic>());
     await save();
     notifyListeners();
-    return 'This device is set up. Type your password and connect.';
+  }
+
+  // ------------------------------------------------------------------ waiting for settings sent from /admin
+  /// The code this device is listed under on /admin; null while no relay has answered.
+  String? waitingCode;
+  Timer? _waitTimer;
+  bool _asking = false;
+
+  /// With nothing set up, asks the relays every few seconds until the settings arrive.
+  void startWaiting() {
+    if (settings.isConfigured) return;
+    _waitTimer ??= Timer.periodic(const Duration(seconds: 5), (_) => _askForSettings());
+    unawaited(_askForSettings());
+  }
+
+  Future<void> _askForSettings() async {
+    if (_asking) return;
+    _asking = true;
+    try {
+      if (!settings.isConfigured) {
+        final r = jsonDecode(await OneqCore.waiting(Platform.localHostname)) as Map<String, dynamic>;
+        // set up another way while the question was out: leave it alone
+        if (!settings.isConfigured && r['settings'] is String) await _takeSettings(r['settings'] as String);
+        waitingCode = r['code'] as String?;
+      }
+    } catch (_) {
+      waitingCode = null; // no network yet: the next round tries again
+    }
+    _asking = false;
+    if (settings.isConfigured) {
+      _waitTimer?.cancel();
+      _waitTimer = null;
+      waitingCode = null;
+    }
+    notifyListeners();
   }
 
   Future<String> importJson(String text, String passphrase) async {
@@ -585,6 +624,7 @@ class OneqController extends ChangeNotifier {
   @override
   void dispose() {
     _timer?.cancel();
+    _waitTimer?.cancel();
     super.dispose();
   }
 }

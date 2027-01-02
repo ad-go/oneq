@@ -1,36 +1,37 @@
 # oneqrelay
 
-Releul oneq: registrul (comunități, useri, noduri, rute), autentificare, releu WebSocket, federație cu replicare, STUN și pagina `/admin`. Un singur binar, fără dependențe
-la rulare (SQLite este inclus). Instalare și configurare: [docs/manual.md](../docs/manual.md).
+The oneq relay: the registry (communities, users, nodes, routes), authentication, WebSocket relaying, federation with replication, STUN and the `/admin` page. A single binary with no
+runtime dependencies (SQLite is included). Installation and setup: [docs/manual.md](../docs/manual.md).
 
-## Construire și test
+## Build and test
 
     go build -o oneqrelay .
     go test ./...
-    GOOS=windows GOARCH=amd64 go build .     # la fel pentru linux și darwin, amd64 sau arm64
+    GOOS=windows GOARCH=amd64 go build .     # likewise for linux and darwin, amd64 or arm64
 
-Versiunea este în `version.go` și crește la fiecare schimbare de comportament.
+The version is in `version.go` and goes up with every change of behaviour.
 
-## Organizare
+## Layout
 
-| Fișiere | Rol |
+| Files | Role |
 |---|---|
-| `main.go` | opțiunile și rutele HTTP |
-| `store.go` | baza SQLite |
-| `auth.go`, `ratelimit.go` | parole (scrypt), tokenuri, blocare după eșecuri |
-| `nodes.go`, `reserve.go`, `routes.go` | înregistrarea nodurilor, rezervări, rute, exit node |
-| `pop.go` | dovada de posesie a cheii nodului ([POP.md](../POP.md)) |
-| `fed.go`, `replicate.go` | legăturile de federație și replicarea registrului |
-| `stun.go`, `control.go`, `health.go` | STUN, canalul de control al nodurilor, starea |
-| `admin.go`, `admin_scope.go`, `approval.go`, `totp.go` | API-ul paginii, conturi de comunitate, confirmarea din client, TOTP |
-| `static/` | pagina `/admin` (Bootstrap și Bootstrap Icons incluse, licențe alăturate; CSP strict, fără resurse externe) |
-| `service_windows.go` | instalarea ca serviciu Windows |
-| `exportcrypto/`, `decrypt-export/` | fișierele de setări criptate |
+| `main.go` | options and HTTP routes |
+| `store.go` | the SQLite database |
+| `auth.go`, `ratelimit.go` | passwords (scrypt), tokens, lockout after failures |
+| `nodes.go`, `reserve.go`, `routes.go` | node registration, reservations, routes, exit node |
+| `pop.go` | proof of possession of the node key ([POP.md](../POP.md)) |
+| `fed.go`, `replicate.go` | federation links and registry replication |
+| `stun.go`, `control.go`, `health.go` | STUN, the node control channel, health |
+| `admin.go`, `admin_scope.go`, `approval.go`, `totp.go` | the page's API, community accounts, confirmation from the client, TOTP |
+| `enroll.go`, `waiting.go` | one-time setup codes, settings sent to a client that has none |
+| `static/` | the `/admin` page (Bootstrap and Phosphor icons included, licences alongside; strict CSP, no external resources) |
+| `service_windows.go` | installation as a Windows service |
+| `exportcrypto/`, `decrypt-export/` | encrypted settings files |
 
-## Replicare
+## Replication
 
-Releele trimit modificările prin `POST /fed/v1/sync`, semnat cu secretul federației. Câștigă înregistrarea mai nouă `(timp, origine)`; ștergerile lasă urme. Nu se
-replică prezența (cine e conectat unde), peer-ii adăugați din mers și câmpurile raportate de noduri (nume de dispozitiv, serie, rețele rutabile).
+Relays send changes through `POST /fed/v1/sync`, signed with the federation secret. The newer record `(time, origin)` wins; deletions leave traces. Presence (who is
+connected where), peers added at runtime and the fields reported by nodes (device name, serial, routable networks) are not replicated.
 
-Pagina `/admin` administrează comunitățile, userii, administratorii de releu (conturi cu comunitatea goală), nodurile și rutele. Peer-ii de federație (`POST/DELETE /admin/api/federation/peers`) și delegarea de releu
-(`/v1/c/{comm}/relays`) se administrează doar prin API.
+The `/admin` page manages communities, users, relay administrators (accounts with an empty community), nodes and routes. Federation peers (`POST/DELETE /admin/api/federation/peers`) and relay delegation
+(`/v1/c/{comm}/relays`) are managed through the API only.

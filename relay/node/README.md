@@ -1,50 +1,50 @@
 # oneqnode
 
-Nodul oneq pentru servere și gateway-uri: protocolul `tunmesh-pq/v2` (X25519 + ML-KEM-768, ChaCha20-Poly1305) pe o interfață TAP. Instalarea pachetului Debian: [docs/manual.md](../../docs/manual.md#5-nodul-linux-oneqnode).
+The oneq node for servers and gateways: the `tunmesh-pq/v2` protocol (X25519 + ML-KEM-768, ChaCha20-Poly1305) on a TAP interface. Installing the Debian package: [docs/manual.md](../../docs/manual.md#5-the-linux-node-oneqnode).
 
-## Moduri
+## Modes
 
-**Prin releu** (rețeaua normală): nodul se autentifică, primește adresa și membrii comunității și vorbește cu toți.
+**Through a relay** (the normal network): the node authenticates, receives its address and the community members, and talks to all of them.
 
-    sudo ./oneqnode -relay-url "https://r1.example.org https://r2.example.org" -community casa -user ana -password-file parola.txt
+    sudo ./oneqnode -relay-url "https://r1.example.org https://r2.example.org" -community casa -user ana -password-file password.txt
 
-**Direct**, două noduri fără releu:
+**Direct**, two nodes with no relay:
 
-    ./oneqnode -key-file a.key -genkey-only      # la fel pentru b; dă fiecăruia fișierul .pub al celuilalt
+    ./oneqnode -key-file a.key -genkey-only      # same for b; give each one the other's .pub file
     sudo ./oneqnode -key-file a.key -listen :51820 -tun-ip 10.77.0.1/24 -peer-pub-file b.key.pub
     sudo ./oneqnode -key-file b.key -listen :51821 -tun-ip 10.77.0.2/24 -peer-pub-file a.key.pub -peer HOST_A:51820 -initiate
 
-## Opțiuni
+## Options
 
-| Opțiune | Sens |
+| Option | Meaning |
 |---|---|
-| `-ifname` | interfața (implicit `oneq0`) |
-| `-key-file` | identitatea nodului; se creează la prima pornire |
-| `-name`, `-device-name`, `-serial` | cum apare nodul |
-| `-relay-cafile` | autoritatea certificatului releului |
-| `-peer-node-id` | leagă-te numai de un membru |
-| `-exit-capable`, `-routable-net` | ce anunță că poate face; se activează din `/admin` |
-| `-manage-nat` | configurează iptables pentru rolul de gateway / exit node |
-| `-egress`, `-egress-port`, `-egress-probe-url` | exit node cu mai multe ieșiri, la alegerea membrilor |
-| `-natcheck HOST:PORT` | arată tipul de NAT și iese |
+| `-ifname` | the interface (default `oneq0`) |
+| `-key-file` | the node identity; created on first start |
+| `-name`, `-device-name`, `-serial` | how the node is shown |
+| `-relay-cafile` | the certificate authority of the relay |
+| `-peer-node-id` | connect to one member only |
+| `-exit-capable`, `-routable-net` | what the node announces it can do; enabled from `/admin` |
+| `-manage-nat` | configure iptables for the gateway / exit node role |
+| `-egress`, `-egress-port`, `-egress-probe-url` | exit node with several outlets, chosen by the members |
+| `-natcheck HOST:PORT` | show the NAT type and exit |
 
-Lista completă: `oneqnode -help`.
+Full list: `oneqnode -help`.
 
-## Cum funcționează
+## How it works
 
-- Rețeaua este Ethernet virtual: nodul comută cadre după MAC-ul destinație; broadcast-ul și multicast-ul ajung la toți. Un membru poate trimite numai cu MAC-ul și IP-ul lui.
-- Pe Linux folosește o interfață TAP. Pe Windows și macOS folosește un TUN (Wintun / utun) și adaugă antetele Ethernet în program.
-- O sesiune inițiată este confirmată imediat cu un pachet gol și reînnoită periodic.
+- The network is virtual Ethernet: the node switches frames by destination MAC; broadcast and multicast reach everyone. A member can send only with its own MAC and IP.
+- On Linux it uses a TAP interface. On Windows and macOS it uses a TUN (Wintun / utun) and adds the Ethernet headers itself.
+- An initiated session is confirmed at once with an empty packet and renewed periodically.
 
-## Limite
+## Limits
 
-- Pe Windows și macOS nu face rute de gateway și nici modul direct; folosește `oneqclient`.
-- Numai IPv4 în interiorul rețelei.
-- Fără PCP / NAT-PMP / UPnP (le are `oneqclient`); vezi [NAT.md](../../NAT.md).
+- On Windows and macOS it does no gateway routes and no direct mode; use `oneqclient`.
+- IPv4 only inside the network.
+- No PCP / NAT-PMP / UPnP (`oneqclient` has them); see [NAT.md](../../NAT.md).
 
-## Construire și test
+## Build and test
 
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o oneqnode .
     go test ./...
 
-Un `ping` spre o adresă configurată pe aceeași mașină nu trece prin tunel: testează între două mașini sau două network namespaces. Versiunea este în `version.go`.
+A `ping` to an address configured on the same machine does not go through the tunnel: test between two machines or two network namespaces. The version is in `version.go`.

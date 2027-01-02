@@ -508,6 +508,17 @@ async fn handle(mut s: TcpStream, token: Arc<String>, cfg: Arc<UiConfig>, port: 
             };
             json_reply(&mut s, r.map(|st| json!({"message": "This device is set up. Type your password and connect.", "settings": st}))).await
         }
+        ("POST", "api/waiting") => {
+            let name = std::process::Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let r = match crate::enroll::wait_once(&name).await {
+                Ok(v) => match v["settings"].as_str() {
+                    Some(t) => enroll(&cfg, t).map(|st| json!({"settings": st, "message": "Settings received. Type your password and connect."})),
+                    None => Ok(json!({"code": v["code"], "name": name})),
+                },
+                Err(e) => Err(e),
+            };
+            json_reply(&mut s, r).await
+        }
         ("POST", "api/import") => {
             let r = import(&cfg, body["text"].as_str().unwrap_or(""), body["passphrase"].as_str().unwrap_or(""));
             json_reply(&mut s, r.map(|(m, st, pw)| json!({"message": m, "settings": st, "password": pw}))).await
