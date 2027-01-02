@@ -421,7 +421,9 @@ function routesTable(c) {
 
 function table(heads, rows, empty) {
   if (!rows.length) return h('p', {class: 'text-secondary'}, icon('inbox'), ' ' + empty);
-  return h('div', {class: 'table-responsive'}, h('table', {class: 'table table-hover'},
+  // on a phone each row becomes a block, every value under the name of its column
+  for (const row of rows) [...row.children].forEach((td, i) => td.setAttribute('data-label', heads[i] || ''));
+  return h('div', {class: 'table-responsive'}, h('table', {class: 'table table-hover stack'},
     h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, rows)));
 }
 
@@ -515,12 +517,19 @@ async function loadCommunity(name) {
   return c;
 }
 const showCards = () => $('comms').replaceChildren(...(relayAdmins.length ? [adminsCard(relayAdmins)] : []), ...communities.map(communityCard));
-// keepDialog: refresh the page behind an open dialog
-async function refresh(keepDialog) {
-  if (!keepDialog && $('dlg').open) closeDialog();
+// keepDialog: refresh the page behind an open dialog. auto: the periodic update, which leaves the page alone
+// when nothing changed, when a dialog is open or when a newer load has started.
+let loads = 0, shown = '';
+async function refresh(keepDialog, auto) {
+  if (!auto && !keepDialog && $('dlg').open) closeDialog();
+  const load = ++loads;
   const d = await (await api('GET', 'overview')).json();
   const comms = await Promise.all(d.communities.map(c => loadCommunity(c.name)));
   comms.sort((a, b) => a.name.localeCompare(b.name));
+  const admins = me.community ? [] : (await (await api('GET', 'admins')).json()).users || [];
+  const data = JSON.stringify([comms, admins]);
+  if (load !== loads || (auto && (data === shown || $('dlg').open))) return;
+  shown = data;
   const nodes = comms.flatMap(c => c.nodes);
   $('stats').replaceChildren(
     stat('primary', 'diagram-3', comms.length, 'communities'),
@@ -528,9 +537,22 @@ async function refresh(keepDialog) {
     stat('success', 'wifi', nodes.filter(n => n.online).length, 'online here'),
     stat('warning', 'people', comms.reduce((sum, c) => sum + c.users.length, 0), 'users'));
   communities = comms;
-  relayAdmins = me.community ? [] : (await (await api('GET', 'admins')).json()).users || [];
+  relayAdmins = admins;
+  const scrolled = [...$('comms').querySelectorAll('.table-responsive')].map(t => t.scrollLeft);
   showCards();
+  $('comms').querySelectorAll('.table-responsive').forEach((t, i) => { t.scrollLeft = scrolled[i] || 0; });
 }
+// the page keeps itself up to date while someone can see it
+const REFRESH_MS = 5000;
+let updating = false;
+async function autoRefresh() {
+  if (!token || updating || document.hidden || $('dlg').open) return;
+  updating = true;
+  try { await refresh(false, true); } catch { /* the relay is away for a moment: the next round tries again */ }
+  updating = false;
+}
+setInterval(autoRefresh, REFRESH_MS);
+document.addEventListener('visibilitychange', autoRefresh);
 
 // ------------------------------------------------------------------ login
 function loggedIn(d) {
@@ -593,7 +615,6 @@ $('approvalBtn').addEventListener('click', async () => {
   state.classList.add('d-none');
   err.textContent = result === 'denied' ? 'The login was refused on a device.' : 'No device answered in time.';
 });
-$('refreshBtn').addEventListener('click', () => refresh().catch(e => toast(e.message, 'danger')));
 $('logoutBtn').addEventListener('click', () => location.reload());
 $('newCommBtn').addEventListener('click', () => communityForm(null));
 $('newUserBtn').addEventListener('click', () => userForm(null, null));

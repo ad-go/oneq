@@ -33,6 +33,17 @@ dialog::backdrop { background: rgba(17, 24, 39, .5); }
   #toasts { left: 1rem; }
   .actions { white-space: normal; }
   .actions .btn { margin-bottom: .25rem; }
+  .stack thead { display: none; }
+  .stack, .stack tbody, .stack tr, .stack td { display: block; width: 100%; }
+  .stack tr { border: 1px solid #e5e7eb; border-radius: .5rem; padding: .35rem .25rem; margin-bottom: .6rem; }
+  .stack td { border: 0; padding: .2rem .5rem; overflow-wrap: anywhere; }
+  .stack td::before { content: attr(data-label); display: block; font-size: .68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: #6b7280; }
+  .stack td[data-label=""]::before { display: none; }
+  .stack .actions { text-align: left; padding-top: .4rem; }
+  .stack .actions .btn { margin: 0 .35rem .25rem 0; min-width: 2.5rem; min-height: 2.25rem; }
+  .comm > .card-header .badge { margin-bottom: .2rem; }
+  .login { margin-top: 1rem; }
+  .comm .card-header-tabs .nav-link { padding-left: .5rem; padding-right: .5rem; }
 }
 .brandbar .container-xl, #navActions { flex-wrap: wrap; }
 #toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; display: flex; flex-direction: column; gap: .5rem; }
