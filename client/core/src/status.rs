@@ -74,6 +74,8 @@ pub struct Snapshot {
     pub tx_bytes: u64,
     pub rx_bytes: u64,
     pub log: Vec<String>,
+    /// settings last pushed from /admin; the apps take them over
+    pub pushed: Option<crate::push::Pushed>,
     /// result of the update check (filled from `crate::update` when the snapshot is taken); `null` until a check ran
     pub update: Option<crate::update::UpdateResult>,
 }
@@ -83,6 +85,10 @@ pub struct Status {
     inner: Mutex<Snapshot>,
     /// answers of the user to pending admin logins, not yet sent: (key, approve)
     decisions: Mutex<Vec<(String, bool)>>,
+    /// someone can keep pushed settings (the service), so the channel to /admin is opened
+    takes_push: std::sync::atomic::AtomicBool,
+    /// a push not yet applied
+    push: Mutex<Option<crate::push::Pushed>>,
 }
 
 const LOG_LINES: usize = 200;
@@ -98,6 +104,30 @@ impl Status {
         let mut s = self.inner.lock().unwrap().clone();
         s.update = crate::update::last();
         s
+    }
+
+    pub fn accept_push(&self) {
+        self.takes_push.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn takes_push(&self) -> bool {
+        self.takes_push.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Adds to what is waiting: a later push does not lose an earlier one.
+    pub(crate) fn push_received(&self, change: crate::push::Pushed) {
+        let mut p = self.push.lock().unwrap();
+        let all = p.get_or_insert_with(Default::default);
+        if !change.relays.is_empty() {
+            all.relays = change.relays;
+        }
+        if !change.name.is_empty() {
+            all.name = change.name;
+        }
+    }
+
+    pub fn take_push(&self) -> Option<crate::push::Pushed> {
+        self.push.lock().unwrap().take()
     }
 
     /// The user's answer to the pending admin login `key`; ignored when no such request is listed.

@@ -22,6 +22,7 @@ pub mod peer;
 pub mod portmap;
 pub mod protect;
 pub mod proxy;
+pub mod push;
 pub mod relay;
 pub mod routes_os;
 pub mod settingsenc;

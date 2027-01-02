@@ -362,6 +362,7 @@ class OneqController extends ChangeNotifier {
         if (st != null) {
           snap = st;
           _takeUpdate(st);
+          await _takePushed(st);
           active = true;
           error = st.state == 'error' ? st.message : null;
           _autoSelectExit(st);
@@ -445,6 +446,21 @@ class OneqController extends ChangeNotifier {
 
   /// The banner shows when the last result says a newer release exists and the user has not dismissed it.
   bool get updateBanner => updateInfo?.available == true && !updateDismissed;
+
+  /// Settings pushed from /admin to the service are taken over: the next "Connect" installs these.
+  Future<void> _takePushed(Snapshot st) async {
+    final relays = st.pushedRelays.join('\n');
+    var changed = false;
+    if (relays.isNotEmpty && st.pushedRelays.join(' ') != settings.relayList.join(' ')) {
+      settings.relays = relays;
+      changed = true;
+    }
+    if (st.pushedName.isNotEmpty && st.pushedName != settings.name) {
+      settings.name = st.pushedName;
+      changed = true;
+    }
+    if (changed) await save();
+  }
 
   void _takeUpdate(Snapshot st) {
     if (st.update != null && !updateBusy) updateInfo = st.update;

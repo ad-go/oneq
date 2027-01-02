@@ -181,6 +181,7 @@ The relay needs a public certificate (for example Let's Encrypt). Accept a code 
 - A device that announces itself without an account appears under **Pending**: choose the user and name, then approve it.
 - **Add node** reserves a name and an address and downloads the settings file, encrypted with the user's password.
 - When editing a node: name, owner, IP, MAC, **Exit node**, the networks routed through it, and pushing a configuration to the connected node.
+- **Push config now** reaches a node connected to the relay: `oneqnode` and the `oneqclient` service (Windows, macOS, Linux), not the Android app. `oneqclient` applies the relay list (only if at least one of the new relays accepts its login) and the device name, then reconnects; the app takes the values over. Exit node and routes are applied by a push only on `oneqnode` with `-manage-nat`.
 - The download button sets a new password for the user and encrypts the file with it; the client asks for it on **Import**.
 
 ## 4. Clients

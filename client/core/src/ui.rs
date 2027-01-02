@@ -175,6 +175,26 @@ fn installed() -> bool {
     }
 }
 
+/// The user's settings, with what /admin pushed to the service taken over: the next "Connect" installs these.
+fn adopt_push(c: &UiConfig, pushed: &Value) -> Value {
+    let mut s = load_settings(c);
+    let mut changed = false;
+    for k in ["relays", "name"] {
+        let v = &pushed[k];
+        let given = v.as_array().is_some_and(|a| !a.is_empty()) || v.as_str().is_some_and(|t| !t.is_empty());
+        if given && s[k] != *v {
+            s[k] = v.clone();
+            changed = true;
+        }
+    }
+    if changed {
+        if let Err(e) = save_settings(c, &s) {
+            tracing::warn!("pushed settings not saved: {e:#}");
+        }
+    }
+    s
+}
+
 fn status_json(c: &UiConfig) -> Value {
     let (mut fresh, mut snapshot) = (false, Value::Null);
     if let Ok(t) = std::fs::read_to_string(c.service_dir.join("status.json")) {
@@ -187,11 +207,12 @@ fn status_json(c: &UiConfig) -> Value {
             }
         }
     }
+    let settings = adopt_push(c, &snapshot["pushed"]);
     json!({
         "installed": installed(),
         "running": fresh,
         "snapshot": snapshot,
-        "settings": load_settings(c),
+        "settings": settings,
         "os": std::env::consts::OS,
         "has_key": c.key_file().exists(),
     })

@@ -96,6 +96,9 @@ class Snapshot {
   final List<RouteInfo> routes, announcedRoutes;
   final List<String> log;
   final UpdateInfo? update;
+  /// what /admin pushed to the service (empty: nothing)
+  final List<String> pushedRelays;
+  final String pushedName;
   Snapshot(Map<String, dynamic> j)
       : approvals = [for (final a in (j['approvals'] ?? const [])) Approval(a)],
         state = j['state'] ?? 'idle',
@@ -116,7 +119,9 @@ class Snapshot {
         routes = [for (final r in (j['routes'] ?? const [])) RouteInfo(r)],
         announcedRoutes = [for (final r in (j['announced_routes'] ?? const [])) RouteInfo(r)],
         log = [for (final l in (j['log'] ?? const [])) l.toString()],
-        update = j['update'] is Map<String, dynamic> ? UpdateInfo(j['update']) : null;
+        update = j['update'] is Map<String, dynamic> ? UpdateInfo(j['update']) : null,
+        pushedRelays = [for (final r in (j['pushed']?['relays'] ?? const [])) r.toString()],
+        pushedName = j['pushed']?['name']?.toString() ?? '';
 }
 
 String _takeString(DynamicLibrary lib, Pointer<Utf8> p) {

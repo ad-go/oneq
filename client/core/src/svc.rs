@@ -8,6 +8,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
+use crate::push::Pushed;
 use crate::{Config, Status};
 
 /// What the service reads at start. Secrets are never inline: the password is a file (readable by the service
@@ -51,6 +52,9 @@ pub struct ServiceConfig {
     /// check for new releases (default yes)
     #[serde(default = "yes")]
     pub update_check: bool,
+    /// what /admin pushed since the last install (see `apply_push`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<Pushed>,
 }
 
 fn yes() -> bool {
@@ -88,6 +92,7 @@ pub fn set_relays(path: &Path, relays: Vec<String>) -> Result<()> {
     }
     let mut c = ServiceConfig::load(path)?;
     c.relays = relays;
+    c.pushed = None; // the user's own order is newer than what /admin pushed
     // written in place: the file keeps its permissions
     std::fs::write(path, serde_json::to_string_pretty(&c)?).with_context(|| format!("write {}", path.display()))
 }
@@ -98,6 +103,24 @@ pub fn set_routing(path: &Path, accept_routes: bool, exit_node: Option<String>) 
     c.accept_routes = accept_routes;
     c.exit_node = exit_node.filter(|n| !n.is_empty());
     std::fs::write(path, serde_json::to_string_pretty(&c)?).with_context(|| format!("write {}", path.display()))
+}
+
+/// Writes a pushed change into the service configuration (`c` and the file at `config`). What was pushed is kept there
+/// too, for the apps to take over: in the configuration because only an administrator can write it.
+fn apply_push(c: &mut ServiceConfig, config: &Path, change: Pushed) -> Result<Pushed> {
+    let mut all = c.pushed.take().unwrap_or_default();
+    if !change.relays.is_empty() {
+        c.relays = change.relays.clone();
+        all.relays = change.relays;
+    }
+    if !change.name.is_empty() {
+        c.name = change.name.clone();
+        all.name = change.name;
+    }
+    c.pushed = Some(all.clone());
+    // written in place: the file keeps its permissions
+    std::fs::write(config, serde_json::to_string_pretty(c)?).with_context(|| format!("write {}", config.display()))?;
+    Ok(all)
 }
 
 impl ServiceConfig {
@@ -153,7 +176,11 @@ pub fn hostname() -> String {
 
 /// Keep the node connected until `stop` is notified: (re)login, create the interface, run, and start over after any
 /// failure (relay unreachable at boot, wrong password fixed later, TUN device lost, ...).
-pub async fn supervise(cfg: ServiceConfig, status: Arc<Status>, stop: Arc<Notify>) {
+pub async fn supervise(cfg: ServiceConfig, config: PathBuf, status: Arc<Status>, stop: Arc<Notify>) {
+    // the service can keep what /admin pushes
+    status.accept_push();
+    let pushed = cfg.pushed.clone();
+    status.update(|s| s.pushed = pushed);
     // a small status file for the local UI and the macOS menu-bar helper (the service has no other IPC)
     let st = status.clone();
     let inbox = match prepare_inbox() {
@@ -173,7 +200,7 @@ pub async fn supervise(cfg: ServiceConfig, status: Arc<Status>, stop: Arc<Notify
         }
     });
     let upd = cfg.update_check.then(|| tokio::spawn(crate::update::background(|| true)));
-    supervise_inner(cfg, status.clone(), stop).await;
+    supervise_inner(cfg, &config, status.clone(), stop).await;
     if let Some(u) = upd {
         u.abort();
     }
@@ -258,10 +285,10 @@ pub fn user_dir() -> PathBuf {
     PathBuf::from(base).join("oneq")
 }
 
-async fn supervise_inner(cfg: ServiceConfig, status: Arc<Status>, stop: Arc<Notify>) {
+async fn supervise_inner(mut cfg: ServiceConfig, config: &Path, status: Arc<Status>, stop: Arc<Notify>) {
     let mut wait = 5u64;
     loop {
-        let attempt: Result<()> = async {
+        let attempt: Result<bool> = async {
             let c = cfg.to_config()?;
             let prepared = crate::prepare(c, &status).await?;
             let tun = Arc::new(crate::create_tun(&cfg.ifname, &prepared.info, cfg.wintun.as_deref())?);
@@ -274,10 +301,19 @@ async fn supervise_inner(cfg: ServiceConfig, status: Arc<Status>, stop: Arc<Noti
                     _ = stop.notified() => {
                         inner_stop.notify_one();
                         let _ = (&mut run).await;
-                        return Ok(());
+                        return Ok(true);
                     }
                     r = &mut run => { r??; bail!("the engine stopped unexpectedly"); }
                     _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                        if let Some(change) = status.take_push() {
+                            inner_stop.notify_one();
+                            let _ = (&mut run).await;
+                            match apply_push(&mut cfg, config, change) {
+                                Ok(all) => status.update(|s| s.pushed = Some(all)),
+                                Err(e) => status.note(format!("the pushed settings could not be saved: {e:#}")),
+                            }
+                            return Ok(false); // start again with them
+                        }
                         if status.snapshot().state == "error" {
                             inner_stop.notify_one();
                             let _ = (&mut run).await;
@@ -289,7 +325,8 @@ async fn supervise_inner(cfg: ServiceConfig, status: Arc<Status>, stop: Arc<Noti
         }
         .await;
         match attempt {
-            Ok(()) => return, // asked to stop
+            Ok(true) => return, // asked to stop
+            Ok(false) => continue,
             Err(e) => {
                 tracing::warn!("node down: {e:#}; retrying in {wait}s");
                 status.set_state("error", &format!("{e:#}"));
@@ -363,6 +400,7 @@ pub fn write_install_files(c: &Config, ifname: &str, wintun: Option<String>) -> 
         accept_routes: c.accept_routes,
         exit_node: c.exit_node.clone(),
         update_check: !c.no_update_check,
+        pushed: None,
     };
     let path = default_config_path();
     std::fs::write(&path, serde_json::to_string_pretty(&sc)?)?;
@@ -472,6 +510,22 @@ mod tests {
         assert_eq!((c.relays, c.accept_routes, c.user), (vec!["https://b".to_string(), "https://a".to_string()], true, "u".to_string()));
         assert!(set_relays(&p, vec![]).is_err() && set_relays(&p, vec!["http://a".into()]).is_err());
         std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn a_push_is_saved_and_the_users_own_order_forgets_it() {
+        let d = tmp("push");
+        let p = d.join("client.json");
+        std::fs::write(&p, r#"{"relays":["https://a"],"community":"c","user":"u","password_file":"pw","key_file":"k","name":"old"}"#).unwrap();
+        let mut c = ServiceConfig::load(&p).unwrap();
+        apply_push(&mut c, &p, Pushed { relays: vec!["https://b".into()], name: String::new() }).unwrap();
+        let all = apply_push(&mut c, &p, Pushed { relays: vec![], name: "tv".into() }).unwrap();
+        assert_eq!(all, Pushed { relays: vec!["https://b".into()], name: "tv".into() });
+        assert_eq!(ServiceConfig::load(&p).unwrap().pushed, Some(all));
+        let saved = ServiceConfig::load(&p).unwrap();
+        assert_eq!((saved.relays, saved.name), (vec!["https://b".to_string()], "tv".to_string()));
+        set_relays(&p, vec!["https://a".into()]).unwrap();
+        assert_eq!(ServiceConfig::load(&p).unwrap().pushed, None);
     }
 
     #[test]

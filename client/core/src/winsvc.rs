@@ -81,7 +81,7 @@ fn run(stop: Arc<Notify>, handler: &service_control_handler::ServiceStatusHandle
     report(handler, ServiceState::Running, 0);
     tracing::info!("oneq service started ({})", path.display());
     let status = Arc::new(Status::new());
-    rt.block_on(svc::supervise(cfg, status, stop));
+    rt.block_on(svc::supervise(cfg, path.clone(), status, stop));
     report(handler, ServiceState::StopPending, 0);
     tracing::info!("oneq service stopped");
     rt.shutdown_timeout(Duration::from_secs(3));

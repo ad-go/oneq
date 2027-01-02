@@ -456,7 +456,7 @@ async fn service_cmd(mut args: impl Iterator<Item = String>) -> Result<()> {
                     }
                     s2.notify_one();
                 });
-                svc::supervise(cfg, Arc::new(Status::new()), stop).await;
+                svc::supervise(cfg, config, Arc::new(Status::new()), stop).await;
                 return Ok(());
             }
         }

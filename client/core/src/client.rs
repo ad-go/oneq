@@ -401,9 +401,14 @@ pub async fn run_port(p: Prepared, mut from_stack: mpsc::Receiver<Vec<u8>>, to_s
         dual.then(|| v6_flag.clone()),
     )));
 
-    // admin logins to confirm on this device
+    // admin logins to confirm on this device, and settings pushed from /admin
     match tls::client_config(cfg.ca_pem.as_deref()) {
-        Ok(tls) => tasks.extend(crate::approvals::spawn(&cfg, tls, identity.clone(), status.clone())),
+        Ok(tls) => {
+            if status.takes_push() {
+                tasks.extend(crate::push::spawn(&cfg, tls.clone(), identity.clone(), status.clone()));
+            }
+            tasks.extend(crate::approvals::spawn(&cfg, tls, identity.clone(), status.clone()));
+        }
         Err(e) => status.note(format!("admin login confirmations are off: {e:#}")),
     }
 

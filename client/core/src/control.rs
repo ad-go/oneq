@@ -204,7 +204,7 @@ impl Control {
     }
 
     /// A proof of possession for the registration, or None (no key here, or a relay without the feature).
-    async fn pop_proof(&mut self, id: &[u8; 16], pub_key: &[u8]) -> Result<Option<Value>> {
+    pub(crate) async fn pop_proof(&mut self, id: &[u8; 16], pub_key: &[u8]) -> Result<Option<Value>> {
         let Some(ident) = self.identity.clone() else { return Ok(None) };
         if self.pop_unsupported.contains(self.base()) {
             return Ok(None);
@@ -249,6 +249,11 @@ impl Control {
 
     pub fn tls(&self) -> Arc<ClientConfig> {
         self.tls.clone()
+    }
+
+    /// The relay refused the cached proof of possession (it restarted): ask for a new one next time.
+    pub(crate) fn forget_proof(&mut self) {
+        self.pop = None;
     }
 
     pub fn invalidate_token(&mut self) {
