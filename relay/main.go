@@ -138,7 +138,6 @@ func handleRelay(reg *registry, fl *fedLinks, auth *authStore) http.HandlerFunc 
 	}
 }
 
-
 func main() {
 	addr := flag.String("addr", ":8088", "listen address")
 	origin := flag.String("origin", "", "this relay's federation name, e.g. x (required to accept/dial federation links)")
@@ -156,7 +155,7 @@ func main() {
 	adminTotp := flag.String("admin-totp-secret", "", "base32 TOTP secret required at admin login, in addition to the password (optional). Never pass a real secret this way; use -admin-totp-file instead.")
 	adminTotpFile := flag.String("admin-totp-file", "", "JSON file ({\"secret\":...}) with the base32 TOTP secret of the admin login, created if missing; only the secret field is used. Takes precedence over -admin-totp-secret.")
 	adminApprovers := flag.String("admin-approvers", "", "community/user accounts, comma separated, whose connected oneq clients may confirm a login to /admin (no password, no code). Anyone holding one of these account passwords can enroll a device that approves.")
-	trustedProxy := flag.String("trusted-proxy", "", "addresses or CIDR networks of reverse proxies, comma separated, whose X-Forwarded-For names the client of an admin approval request (loopback is always trusted)")
+	trustedProxy := flag.String("trusted-proxy", "", "addresses or CIDR networks of reverse proxies, comma separated, whose X-Forwarded-For names the client (loopback is always trusted)")
 	requirePoP := flag.Bool("require-pop", false, "every node registration must prove possession of its private key (pop.go)")
 	tlsCert := flag.String("tls-cert", "", "PEM certificate file: serves HTTPS (post-quantum-only, see tls.go) instead of plain HTTP when this and -tls-key are both given")
 	tlsKey := flag.String("tls-key", "", "PEM private key file matching -tls-cert")
@@ -181,8 +180,10 @@ func main() {
 		}
 		return
 	}
-	runAsServiceOrForeground(func() { runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community,
-		seedUser, stunPort, adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, trustedProxy, requirePoP, tlsCert, tlsKey) })
+	runAsServiceOrForeground(func() {
+		runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, community,
+			seedUser, stunPort, adminPassword, adminPasswordFile, adminTotp, adminTotpFile, adminApprovers, trustedProxy, requirePoP, tlsCert, tlsKey)
+	})
 }
 
 // adminUser is the name asked at the /admin login (-admin-user).
@@ -257,6 +258,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 	mux.HandleFunc("GET /v1/health", handleHealth(*origin, len(fedPeers), fl, stunCfg))
 	mux.HandleFunc("/v1/relay", handleRelay(reg, fl, auth))
 	mux.HandleFunc("PUT /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handlePutNode(store, popSecret, *requirePoP, stunCfg))))
+	mux.HandleFunc("POST /v1/c/{comm}/nodes/{nid}/nat-test", rateLimited(rl, requireAuth(auth, handleNatTest(store, stunCfg != nil))))
 	mux.HandleFunc("GET /v1/c/{comm}/nodes", rateLimited(rl, requireAuth(auth, handleListNodes(store, reg, *origin))))
 	mux.HandleFunc("DELETE /v1/c/{comm}/nodes/{nid}", rateLimited(rl, requireAuth(auth, handleDeleteNode(store))))
 	mux.HandleFunc("POST /v1/c/{comm}/nodes/{nid}/challenge", rateLimited(rl, requireAuth(auth, handleChallenge(popSecret))))
@@ -323,9 +325,10 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 			log.Fatalf("-admin-totp-file: %v", err)
 		}
 	}
+	trustedProxies = parseProxies(*trustedProxy)
 	approv := newApprovals(*adminApprovers, popSecret)
 	if approv != nil {
-		approv.proxies = parseProxies(*trustedProxy)
+		approv.proxies = trustedProxies
 	}
 	if adminPasswordResolved != "" || approv != nil {
 		acfg := &adminConfig{user: adminUser, password: adminPasswordResolved, totpSecret: adminTotpResolved, secret: secret, store: store}

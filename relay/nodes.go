@@ -188,9 +188,7 @@ func handlePutNode(store *Store, popSecret []byte, requirePoP bool, stun *stunIn
 			Pub       string       `json:"pub"`
 			Name      string       `json:"name"`
 			Offer     *bool        `json:"offer"`
-			Nat       *struct {
-				Type string `json:"type"`
-			} `json:"nat"`
+			Nat       *natReport   `json:"nat"`
 			PoP       *popProofMsg `json:"pop"`
 			Endpoints []string     `json:"endpoints"`
 		}
@@ -233,6 +231,10 @@ func handlePutNode(store *Store, popSecret []byte, requirePoP bool, stun *stunIn
 		if body.Nat != nil {
 			rec.NatType = body.Nat.Type
 			if err := store.UpsertNode(comm, nid, rec); err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+			if err := store.setNodeNat(comm, nid, *body.Nat); err != nil {
 				http.Error(w, "storage error", http.StatusInternalServerError)
 				return
 			}
@@ -291,7 +293,9 @@ func prefixOf(cidr string) (int, int) {
 func handleChallenge(popSecret []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		nid := req.PathValue("nid")
-		var body struct{ Pub string `json:"pub"` }
+		var body struct {
+			Pub string `json:"pub"`
+		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			http.Error(w, "bad body", http.StatusBadRequest)
 			return
@@ -428,6 +432,11 @@ func handleListNodes(store *Store, reg *registry, origin string) http.HandlerFun
 			http.Error(w, "storage error", http.StatusInternalServerError)
 			return
 		}
+		nats, err := store.nodeNats(comm)
+		if err != nil {
+			http.Error(w, "storage error", http.StatusInternalServerError)
+			return
+		}
 		out := []map[string]any{}
 		for id, r := range nodes {
 			online := reg.get(comm+"/"+id) != nil
@@ -436,7 +445,9 @@ func handleListNodes(store *Store, reg *registry, origin string) http.HandlerFun
 				"online": online, "offer": r.Offer, "exit_node": r.ExitNode, "endpoints": nonNilStrings(r.Endpoints),
 			}
 			if r.NatType != "" {
-				item["nat"] = map[string]any{"type": r.NatType}
+				n := nats[id]
+				n.Type = r.NatType
+				item["nat"] = n
 			} else {
 				item["nat"] = nil
 			}

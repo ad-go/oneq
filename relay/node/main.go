@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,7 +57,7 @@ func readPeerPub(path string) ([]byte, error) {
 
 func main() {
 	ifname := flag.String("ifname", "oneq0", "TUN interface name")
-	tunCIDR := flag.String("tun-ip", "", "address to assign the TUN interface, e.g. 10.10.0.1/24 (direct mode: required; relay mode: defaults to the relay-allocated address /24)")
+	tunCIDR := flag.String("tun-ip", "", "address to assign the TUN interface, e.g. 10.10.0.1/24 (direct mode: required; relay mode: defaults to the relay-allocated address with the community's prefix)")
 	keyFile := flag.String("key-file", "node.key", "this node's identity (generated on first run; peer pub written to <key-file>.pub)")
 	initiate := flag.Bool("initiate", false, "send the first INIT instead of waiting for one (direct mode only; exactly one side must set this)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -250,7 +251,7 @@ func runRelayMode(me *Identity, relayURLs []string, community, user, passwordFil
 	mux := newRelayMux(ws)
 
 	if tunCIDR == "" {
-		tunCIDR = reg.IP + "/24" // TODO: use the community's real prefix, not a hardcoded /24
+		tunCIDR = tunAddress(reg.IP, reg.Prefix)
 	}
 	go runControlChannel(rc, me, community, myIDHex, user, strings.TrimSpace(string(pwBytes)), tlsCfg, manageNAT, relayOverridePath, ifname, tunCIDR)
 	mtu := reg.MTU
@@ -503,4 +504,13 @@ func run(name string, args ...string) error {
 		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, out)
 	}
 	return nil
+}
+
+// tunAddress is the address for the TUN interface: the allocated one with the community's prefix
+// (24 when the registry sends none).
+func tunAddress(ip string, prefix int) string {
+	if prefix < 1 || prefix > 32 {
+		prefix = 24
+	}
+	return ip + "/" + strconv.Itoa(prefix)
 }

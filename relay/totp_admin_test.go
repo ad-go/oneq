@@ -32,7 +32,7 @@ func TestAdminTOTPIsAskedExceptOnDirectPrivateAccess(t *testing.T) {
 		{"x.1q.ro", "https", http.StatusUnauthorized},
 		{"x.1q.ro", "", http.StatusUnauthorized},
 		{"10.10.0.221", "https", http.StatusUnauthorized},
-		{"86.120.110.185", "", http.StatusUnauthorized},
+		{"203.0.113.185", "", http.StatusUnauthorized},
 		{"10.10.0.221", "", http.StatusOK},
 		{"127.0.0.1:8081", "", http.StatusOK},
 	} {

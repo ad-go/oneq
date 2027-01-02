@@ -115,7 +115,7 @@ Lista completă: `oneqrelay -help`.
 
 ### 2.7 În spatele unui proxy
 
-Pornește releul cu `-addr 127.0.0.1:8081`, fără `-tls-cert`, și adaugă `-trusted-proxy` dacă proxy-ul nu e pe aceeași mașină. Proxy-ul trebuie să transmită WebSocket și antetele `Host`, `X-Forwarded-For`, `X-Forwarded-Proto`.
+Pornește releul cu `-addr 127.0.0.1:8081`, fără `-tls-cert`, și adaugă `-trusted-proxy` dacă proxy-ul nu e pe aceeași mașină (altfel toți clienții apar cu adresa proxy-ului). Proxy-ul trebuie să transmită WebSocket și antetele `Host`, `X-Forwarded-For`, `X-Forwarded-Proto`.
 
 ### 2.8 Federație
 
@@ -258,7 +258,7 @@ Până la 4 noduri pot anunța aceeași rețea; clientul folosește unul care r�
 - **Actualizare:** Debian `sudo apt-get update && sudo apt-get upgrade`; restul: instalezi pachetul nou peste cel vechi. La relee federate, actualizează-le pe rând.
 - **Copie de siguranță:** baza de date și `master.key` ale releului, plus fișierele de secrete.
 - **„too many failures”:** prea multe parole greșite; așteaptă.
-- **Codul TOTP este refuzat:** verifică ceasul telefonului și al releului.
+- **Codul TOTP este refuzat:** verifică ceasul telefonului și al releului. Un cod deschide un singur login: pentru al doilea, așteaptă codul următor.
 - **Conexiunile merg prin releu, nu direct:** verifică porturile UDP STUN; `oneqnode -natcheck relay.example.org:3478` arată tipul de NAT.
 - **Jurnale:** `journalctl -u oneqrelay`, `journalctl -u oneqclient`; Windows: `client.log` în `C:\ProgramData\oneq`; macOS: `/Library/Application Support/oneq/client.log`.
 

@@ -212,6 +212,9 @@ func (s *Store) setTOTPEnrolled(comm, user string) error {
 }
 
 func (s *Store) resetUserTOTP(comm, user string) error {
+	if _, err := s.db.Exec("DELETE FROM totp_used WHERE comm = ? AND user = ?", comm, user); err != nil {
+		return err
+	}
 	_, err := s.db.Exec("DELETE FROM admin_totp WHERE comm = ? AND user = ?", comm, user)
 	return err
 }
@@ -282,8 +285,16 @@ func communityLogin(cfg *adminConfig, guard *loginGuard, w http.ResponseWriter, 
 		json.NewEncoder(w).Encode(out)
 		return
 	}
-	if totpMatch(secret, code, time.Now(), -1) < 0 {
+	step := totpMatch(secret, code, time.Now(), -1)
+	if step < 0 {
 		fail("invalid TOTP code")
+		return
+	}
+	if fresh, err := cfg.store.useTOTPStep(comm, user, step); err != nil {
+		http.Error(w, "storage error", http.StatusInternalServerError)
+		return
+	} else if !fresh {
+		fail(totpUsedMessage)
 		return
 	}
 	if !enrolled {

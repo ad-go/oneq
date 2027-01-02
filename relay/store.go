@@ -71,6 +71,18 @@ CREATE TABLE IF NOT EXISTS admin_totp (
 	enrolled INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (comm, user)
 );
+CREATE TABLE IF NOT EXISTS totp_used (
+	comm TEXT NOT NULL,
+	user TEXT NOT NULL,
+	step INTEGER NOT NULL,
+	PRIMARY KEY (comm, user)
+);
+CREATE TABLE IF NOT EXISTS node_nat (
+	comm TEXT NOT NULL,
+	id TEXT NOT NULL,
+	info TEXT NOT NULL,
+	PRIMARY KEY (comm, id)
+);
 CREATE TABLE IF NOT EXISTS reservations (
 	comm TEXT NOT NULL,
 	name TEXT NOT NULL,
@@ -255,7 +267,7 @@ func (s *Store) Community(name string) (subnet string, mtu int, ok bool) {
 }
 
 type CommunityRecord struct {
-	Name, Subnet string
+	Name, Subnet  string
 	MTU, MaxNodes int
 }
 
@@ -311,7 +323,7 @@ func (s *Store) DeleteCommunity(name string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"users", "nodes", "routes", "reservations", "relay_grants", "admin_totp"} {
+	for _, t := range []string{"users", "nodes", "routes", "reservations", "relay_grants", "admin_totp", "totp_used", "node_nat"} {
 		if _, err := tx.Exec("DELETE FROM "+t+" WHERE comm = ?", name); err != nil {
 			return err
 		}
@@ -575,6 +587,9 @@ func (s *Store) DeleteNode(comm, id string) error {
 	if _, err := tx.Exec("DELETE FROM relay_grants WHERE comm = ? AND id = ?", comm, id); err != nil {
 		return err
 	}
+	if _, err := tx.Exec("DELETE FROM node_nat WHERE comm = ? AND id = ?", comm, id); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -688,9 +703,9 @@ func (s *Store) ListRoutes(comm string) ([]RouteRecord, error) {
 // --- delegated relay nodes ---
 
 type RelayGrant struct {
-	By       string
-	MaxKbps  int
-	ExpMs    int64 // 0 = no expiry
+	By      string
+	MaxKbps int
+	ExpMs   int64 // 0 = no expiry
 }
 
 func (s *Store) GrantRelay(comm, id, by string, maxKbps int, expMs int64) error {

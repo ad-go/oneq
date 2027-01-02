@@ -158,7 +158,7 @@ func dialFed(ctx context.Context, peerURL, origin string, secret []byte, fl *fed
 	header.Set("X-Fed-Sig", sig)
 
 	wsURL := strings.Replace(strings.Replace(peerURL, "https://", "wss://", 1), "http://", "ws://", 1)
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL+"/fed/v1/relay", header)
+	conn, _, err := fedDialer.Dial(wsURL+"/fed/v1/relay", header)
 	if err != nil {
 		return err
 	}

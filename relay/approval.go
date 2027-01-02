@@ -115,38 +115,8 @@ func parseProxies(list string) []*net.IPNet {
 	return out
 }
 
-// requesterIP is what the approver is shown and what the limits count. A proxy on this host (loopback) or one named
-// by -trusted-proxy is believed about who it forwards for: X-Forwarded-For is read from the right, past other trusted
-// proxies, so entries the client wrote itself (further left) are never used.
-func (a *approvals) requesterIP(req *http.Request) string {
-	trusted := func(ip net.IP) bool {
-		if ip.IsLoopback() {
-			return true
-		}
-		for _, n := range a.proxies {
-			if n.Contains(ip) {
-				return true
-			}
-		}
-		return false
-	}
-	ip := clientIP(req)
-	if p := net.ParseIP(ip); p == nil || !trusted(p) {
-		return ip
-	}
-	list := strings.Split(strings.Join(req.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(list) - 1; i >= 0; i-- {
-		hop := net.ParseIP(strings.TrimSpace(list[i]))
-		if hop == nil {
-			break
-		}
-		ip = hop.String()
-		if !trusted(hop) {
-			break
-		}
-	}
-	return ip
-}
+// requesterIP is what the approver is shown and what the limits count (ratelimit.go).
+func (a *approvals) requesterIP(req *http.Request) string { return forwardedIP(req, a.proxies) }
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")

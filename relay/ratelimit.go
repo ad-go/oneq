@@ -6,6 +6,7 @@ package main
 import (
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -46,7 +47,7 @@ type loginGuard struct {
 }
 
 type guardEntry struct {
-	fails      int
+	fails       int
 	lockedUntil time.Time
 	lastLockLen float64
 }
@@ -129,11 +130,47 @@ func (h *httpRateLimiter) allow(ip string) bool {
 	return b.take(1)
 }
 
-func clientIP(req *http.Request) string {
-	if h, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
-		return h
+// trustedProxies are the reverse proxies named by -trusted-proxy.
+var trustedProxies []*net.IPNet
+
+// clientIP is the caller's address: what the limits count, what an approver is shown and what the
+// NAT test probes.
+func clientIP(req *http.Request) string { return forwardedIP(req, trustedProxies) }
+
+// forwardedIP: a proxy on this host (loopback) or one in proxies is believed about who it forwards
+// for. X-Forwarded-For is read from the right, past other trusted proxies, so entries the client
+// wrote itself (further left) are never used.
+func forwardedIP(req *http.Request, proxies []*net.IPNet) string {
+	ip, _, err := net.SplitHostPort(req.RemoteAddr)
+	if err != nil {
+		ip = req.RemoteAddr
 	}
-	return req.RemoteAddr
+	trusted := func(a net.IP) bool {
+		if a.IsLoopback() {
+			return true
+		}
+		for _, n := range proxies {
+			if n.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	if a := net.ParseIP(ip); a == nil || !trusted(a) {
+		return ip
+	}
+	list := strings.Split(strings.Join(req.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(list) - 1; i >= 0; i-- {
+		hop := net.ParseIP(strings.TrimSpace(list[i]))
+		if hop == nil {
+			break
+		}
+		ip = hop.String()
+		if !trusted(hop) {
+			break
+		}
+	}
+	return ip
 }
 
 func rateLimited(rl *httpRateLimiter, next http.HandlerFunc) http.HandlerFunc {

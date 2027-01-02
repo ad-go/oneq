@@ -976,12 +976,12 @@ mod endpoint_tests {
 
     #[test]
     fn effective_nat_is_open_only_for_a_verified_mapping_without_a_second_nat() {
-        let raw = NatInfo { kind: "port-restricted".into(), mapped: Some("203.0.113.5:40000".parse().unwrap()), ..Default::default() };
-        let m = Mapping { method: "upnp", ext_ip: Some("203.0.113.5".parse().unwrap()), ext_port: 51820, internal_port: 51820, lifetime: 3600, gateway: "192.168.1.1".parse().unwrap(), created: Instant::now(), igd: None };
+        let raw = NatInfo { kind: "port-restricted".into(), mapped: Some("1.2.3.5:40000".parse().unwrap()), ..Default::default() };
+        let m = Mapping { method: "upnp", ext_ip: Some("1.2.3.5".parse().unwrap()), ext_port: 51820, internal_port: 51820, lifetime: 3600, gateway: "192.168.1.1".parse().unwrap(), created: Instant::now(), igd: None };
         assert_eq!(effective_nat(&raw, false, Some(&m), false, None).kind, "port-restricted", "an unverified mapping is not claimed");
         assert_eq!(effective_nat(&raw, true, Some(&m), true, None).kind, "port-restricted", "a second NAT: the mapping is useless");
         let n = effective_nat(&raw, false, Some(&m), true, Some(true));
-        assert_eq!((n.kind.as_str(), n.via.as_deref(), n.mapped), ("open", Some("upnp"), Some("203.0.113.5:51820".parse().unwrap())));
+        assert_eq!((n.kind.as_str(), n.via.as_deref(), n.mapped), ("open", Some("upnp"), Some("1.2.3.5:51820".parse().unwrap())));
         assert_eq!(n.description().unwrap()["via"], "upnp");
         let c = effective_nat(&raw, true, None, false, None);
         assert!(c.cgnat && c.description().unwrap()["cgnat"] == true);
@@ -1006,8 +1006,8 @@ mod endpoint_tests {
             relays: vec![],
             exit_node: false,
         };
-        let members = [m(&["86.120.110.185:51820", "192.168.1.5:51820", "100.64.1.2:1", "10.0.0.3:5000", "127.0.0.1:9"]), m(&["86.120.110.185:1", "185.20.30.40:4"])];
-        assert_eq!(exit_exceptions(&["86.120.110.186".into()], &members), vec!["86.120.110.186", "86.120.110.185", "185.20.30.40"]);
+        let members = [m(&["1.2.3.185:51820", "192.168.1.5:51820", "100.64.1.2:1", "10.0.0.3:5000", "127.0.0.1:9"]), m(&["1.2.3.185:1", "185.20.30.40:4"])];
+        assert_eq!(exit_exceptions(&["1.2.3.186".into()], &members), vec!["1.2.3.186", "1.2.3.185", "185.20.30.40"]);
         let many: Vec<crate::control::Member> = (0..80u8).map(|i| m(&[&format!("185.10.{i}.1:1")])).collect();
         assert_eq!(exit_exceptions(&[], &many).len(), 64);
     }
@@ -1048,7 +1048,7 @@ mod endpoint_tests {
         n.mapped = Some("127.0.0.1:5000".parse().unwrap());
         assert!(endpoints_for(&[], &n).is_empty());
         assert_eq!(endpoints_for(&["10.1.0.3:51820".into()], &n), vec!["10.1.0.3:51820".to_string()]);
-        n.mapped = Some("203.0.113.9:6000".parse().unwrap());
-        assert_eq!(endpoints_for(&["10.1.0.3:51820".into()], &n), vec!["10.1.0.3:51820".to_string(), "203.0.113.9:6000".to_string()]);
+        n.mapped = Some("1.2.3.9:6000".parse().unwrap());
+        assert_eq!(endpoints_for(&["10.1.0.3:51820".into()], &n), vec!["10.1.0.3:51820".to_string(), "1.2.3.9:6000".to_string()]);
     }
 }

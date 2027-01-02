@@ -10,19 +10,19 @@ import (
 	"testing"
 )
 
-const dock3Routes = `[{"dst":"default","gateway":"86.120.110.177","dev":"eth1","table":"200"},
+const sampleRoutes = `[{"dst":"default","gateway":"203.0.113.177","dev":"eth1","table":"200"},
 {"dst":"default","gateway":"192.168.16.1","dev":"eth0","protocol":"kernel","flags":["onlink"]}]`
 
 func fakeEgress(t *testing.T, state string) (*egressServer, *[]string) {
 	t.Helper()
 	cmds := &[]string{}
 	rules := map[string]int{}
-	s := newEgressServer(netip.MustParsePrefix("10.10.0.0/24"), state, "http://probe")
+	s := newEgressServer(netip.MustParsePrefix("10.20.0.0/24"), state, "http://probe")
 	s.run = func(a ...string) ([]byte, error) {
 		line := strings.Join(a, " ")
 		*cmds = append(*cmds, line)
 		if a[0] == "-j" {
-			return []byte(dock3Routes), nil
+			return []byte(sampleRoutes), nil
 		}
 		pref := a[len(a)-1]
 		if a[2] == "add" {
@@ -36,9 +36,9 @@ func fakeEgress(t *testing.T, state string) (*egressServer, *[]string) {
 	}
 	s.probe = func(_ string, mark int) (string, error) {
 		if mark == 0 {
-			return "82.208.190.177", nil
+			return "198.51.100.177", nil
 		}
-		return "86.120.110.189", nil
+		return "203.0.113.189", nil
 	}
 	s.refresh()
 	return s, cmds
@@ -51,12 +51,12 @@ func call(s *egressServer, method, remote, host, body string, header bool) (int,
 		r.Header.Set("X-Oneq", "1")
 	}
 	w := httptest.NewRecorder()
-	s.handler("10.10.0.189:8470").ServeHTTP(w, r)
+	s.handler("10.20.0.189:8470").ServeHTTP(w, r)
 	return w.Code, strings.TrimSpace(w.Body.String())
 }
 
 func TestParseUplinks(t *testing.T) {
-	u, err := parseUplinks([]byte(dock3Routes), "")
+	u, err := parseUplinks([]byte(sampleRoutes), "")
 	if err != nil || len(u) != 1 || u[0] != (uplink{"eth1", "eth1", "200"}) {
 		t.Fatal(u, err)
 	}
@@ -69,9 +69,9 @@ func TestParseUplinks(t *testing.T) {
 func TestEgressSelection(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "egress.json")
 	s, cmds := fakeEgress(t, state)
-	const host, me = "10.10.0.189:8470", "10.10.0.105:5000"
+	const host, me = "10.20.0.189:8470", "10.20.0.105:5000"
 	code, body := call(s, http.MethodGet, me, host, "", false)
-	want := `{"egress":[{"id":"auto","ips":["82.208.190.177"]},{"id":"eth1","ips":["86.120.110.189"]}],"selected":"auto"}`
+	want := `{"egress":[{"id":"auto","ips":["198.51.100.177"]},{"id":"eth1","ips":["203.0.113.189"]}],"selected":"auto"}`
 	if code != 200 || body != want {
 		t.Fatal(code, body)
 	}
@@ -81,19 +81,19 @@ func TestEgressSelection(t *testing.T) {
 	}
 	all := strings.Join(*cmds, "\n")
 	for _, w := range []string{
-		"-4 rule add from 10.10.0.105/32 lookup main suppress_prefixlength 0 priority 7380",
-		"-4 rule add from 10.10.0.105/32 lookup 200 priority 7381",
+		"-4 rule add from 10.20.0.105/32 lookup main suppress_prefixlength 0 priority 7380",
+		"-4 rule add from 10.20.0.105/32 lookup 200 priority 7381",
 	} {
 		if !strings.Contains(all, w) {
 			t.Fatal("missing", w, all)
 		}
 	}
 	// another member is not affected, and the choice survives a restart
-	if _, b := call(s, http.MethodGet, "10.10.0.91:1", host, "", false); !strings.Contains(b, `"selected":"auto"`) {
+	if _, b := call(s, http.MethodGet, "10.20.0.91:1", host, "", false); !strings.Contains(b, `"selected":"auto"`) {
 		t.Fatal(b)
 	}
 	s2, _ := fakeEgress(t, state)
-	if s2.selected["10.10.0.105"] != "eth1" {
+	if s2.selected["10.20.0.105"] != "eth1" {
 		t.Fatal(s2.selected)
 	}
 	*cmds = nil
@@ -105,7 +105,7 @@ func TestEgressSelection(t *testing.T) {
 
 func TestEgressRefusals(t *testing.T) {
 	s, _ := fakeEgress(t, filepath.Join(t.TempDir(), "e.json"))
-	const host, me = "10.10.0.189:8470", "10.10.0.105:5000"
+	const host, me = "10.20.0.189:8470", "10.20.0.105:5000"
 	for _, c := range []struct {
 		method, remote, host, body string
 		header                     bool

@@ -183,12 +183,9 @@ func (mn *meshNode) sendInit(p *peerConn) {
 		return
 	}
 	p.hsMu.Lock()
-	hadPending := p.pendingInit != nil
-	sinceLast := time.Since(p.lastInit)
 	p.pendingInit = st
 	p.lastInit = time.Now()
 	p.hsMu.Unlock()
-	log.Printf("DEBUG peer %s: sendInit (hadPending=%v sinceLastInit=%s)", p.idHex[:8], hadPending, sinceLast)
 	if err := mn.sendHandshakeMsg(p.id, msg); err != nil {
 		log.Printf("peer %s: send INIT: %v", p.idHex[:8], err)
 	}
@@ -239,7 +236,6 @@ func (mn *meshNode) tick(p *peerConn, now time.Time) {
 	sess := p.sess.Load()
 	if sess != nil && !sess.Usable() {
 		p.sess.Store(nil)
-		log.Printf("DEBUG peer %s: session expired (age=%s)", p.idHex[:8], sess.Age())
 		sess = nil
 	}
 	if p.initiator && (sess == nil || sess.Age() >= rekeyAfter) {
@@ -251,7 +247,6 @@ func (mn *meshNode) tick(p *peerConn, now time.Time) {
 		due := now.Sub(p.lastInit) >= hsRetry && (p.pendingInit == nil || now.Sub(p.lastInit) >= initPendingTimeout)
 		p.hsMu.Unlock()
 		if due {
-			log.Printf("DEBUG peer %s: tick decides due (sess=%v sinceLastInit=%s)", p.idHex[:8], sess != nil, now.Sub(p.lastInit))
 			mn.sendInit(p)
 		}
 	}
@@ -356,14 +351,10 @@ func (mn *meshNode) directRecvLoop() {
 func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 	switch data[0] {
 	case mInit:
-		prevSess := p.sess.Load()
 		_, ck, h, E, ek, senderIdx, err := InitConsume(mn.me, p.pub, data)
 		if err != nil {
-			log.Printf("DEBUG peer %s: InitConsume failed: %v", p.idHex[:8], err)
+			log.Printf("peer %s: bad INIT: %v", p.idHex[:8], err)
 			return // not a valid INIT (wrong length/type/auth); ignore and wait for a good one
-		}
-		if prevSess != nil {
-			log.Printf("DEBUG peer %s: mInit received while an existing session was present (age=%s) - overwriting", p.idHex[:8], prevSess.Age())
 		}
 		msg, sendKey, recvKey, err := RespCreate(mn.me, p.pub, ck, h, E, ek, 1, senderIdx)
 		if err != nil {
@@ -385,12 +376,11 @@ func (mn *meshNode) handleFrame(p *peerConn, data []byte) {
 		pendingAge := time.Since(p.lastInit)
 		p.hsMu.Unlock()
 		if st == nil {
-			log.Printf("DEBUG peer %s: mResp received but no pendingInit (not expecting one)", p.idHex[:8])
 			return // not expecting a RESP right now (we're not the initiator, or none is pending)
 		}
 		sendKey, recvKey, peerIdx, err := RespConsume(mn.me, st, data)
 		if err != nil {
-			log.Printf("DEBUG peer %s: RespConsume failed after %s pending: %v", p.idHex[:8], pendingAge, err)
+			log.Printf("peer %s: bad RESP: %v", p.idHex[:8], err)
 			return // bad RESP (possibly a stale retransmit); keep waiting for a good one
 		}
 		p.hsMu.Lock()

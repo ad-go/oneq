@@ -48,6 +48,8 @@ var replTables = []replTable{
 	{"reservations", []string{"comm", "name"}, []string{"owner", "ip"}},
 	{"relay_grants", []string{"comm", "id"}, []string{"by", "max_kbps", "exp"}},
 	{"admin_totp", []string{"comm", "user"}, []string{"secret", "enrolled"}},
+	{"totp_used", []string{"comm", "user"}, []string{"step"}},
+	{"node_nat", []string{"comm", "id"}, []string{"info"}},
 }
 
 const (
@@ -492,7 +494,7 @@ func (r *Replicator) SyncOnce(ctx context.Context, peerURL string, secret []byte
 	req.Header.Set("X-Fed-Origin", r.origin)
 	req.Header.Set("X-Fed-Ts", strconv.FormatInt(ts, 10))
 	req.Header.Set("X-Fed-Sig", sig)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := fedHTTPClient.Do(req)
 	if err != nil {
 		return false, err
 	}

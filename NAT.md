@@ -9,9 +9,10 @@ Any node reaches any other through the relay (WebSocket, always attached). A dir
 With `-stun-port N` it runs a STUN service (RFC 5389, with the port `CHANGE-REQUEST` of RFC 5780) on **three UDP ports**: N, N+1 and N+2
 (open them in the firewall); without the flag there is no STUN service. The registry announces the ports in `stun` (`port`, `alt_port`, `change_port`).
 
-Of what a node reports about its NAT, the registry keeps and publishes only the type (`nat.type`) and the endpoints. `delta`, `cgnat`, `via`, `mapped` and
-`inbound` are not distributed, and there is no `nat-test` endpoint (the probe of a node's address that the Rust client asks for with
-`POST /v1/c/<community>/nodes/<id>/nat-test`).
+The registry keeps and publishes what a node reports about its NAT (`type`, `mapped`, `delta`, `cgnat`, `via`, `inbound`) and its endpoints.
+`POST /v1/c/<community>/nodes/<id>/nat-test` with `{"endpoint":"ip:port"}` sends a STUN request to that address from a new port and answers
+`{"reachable":true|false}`. Only the caller's own address is probed, at most three times in a row and then once every five seconds; a relay
+without a STUN service answers 503. Behind a reverse proxy on the same host the caller's address is read from `X-Forwarded-For`.
 
 ## What the Rust client and the apps do
 
@@ -66,7 +67,7 @@ Between an `open`/`cone` node and anyone, the attempts are continuous.
 If the NAT is not `open`, the node asks the home router to forward the node's UDP port: PCP first (RFC 6887, UDP 5351 on the gateway), then NAT-PMP (RFC 6886), then UPnP IGD
 (SSDP discovery, `AddPortMapping` over SOAP; `client/core/src/portmap.rs`). The mapping is renewed at half its lifetime and deleted when the node stops.
 The node **does not claim** to be open because the router said so: it asks the relay to probe the mapping's external address from a never-contacted port (`nat-test`), and only when the
-answer arrives does it publish `open` (with `via: pcp|natpmp|upnp`). `oneqrelay` has no `nat-test`, so with it a mapping is never published as `open`. An UPnP answer is accepted only from a private or
+answer arrives does it publish `open` (with `via: pcp|natpmp|upnp`). An UPnP answer is accepted only from a private or
 link-local address, with `LOCATION` and the control URL on that same address (a forged answer cannot send the node to a third party), and bodies are limited to 64 KB.
 Switch off with `--no-port-mapping`.
 

@@ -27,7 +27,7 @@ type relayClient struct {
 	idx  int      // which one is currently active
 
 	community, user, password string
-	tlsCfg                     *tls.Config
+	tlsCfg                    *tls.Config
 
 	token string
 	http  *http.Client
@@ -83,7 +83,9 @@ func (c *relayClient) login() error {
 		b, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("login: %s: %s", resp.Status, b)
 	}
-	var d struct{ Token string `json:"token"` }
+	var d struct {
+		Token string `json:"token"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
 		return err
 	}
@@ -156,10 +158,11 @@ type relayStunInfo struct {
 }
 
 type registerResult struct {
-	IP   string
-	MAC  string
-	MTU  int
-	Stun *relayStunInfo
+	IP     string
+	MAC    string
+	MTU    int
+	Prefix int // of the community subnet; 0 if the relay sends none
+	Stun   *relayStunInfo
 }
 
 // GetChallenge is the client side of POST /v1/c/{comm}/nodes/{nid}/challenge (nodes.go's
@@ -203,15 +206,16 @@ func (c *relayClient) RegisterNode(community, nodeIDHex string, pub []byte, name
 		return nil, fmt.Errorf("register: %s: %s", resp.Status, b)
 	}
 	var d struct {
-		IP   string         `json:"ip"`
-		MAC  string         `json:"mac"`
-		MTU  int            `json:"mtu"`
-		Stun *relayStunInfo `json:"stun"`
+		IP     string         `json:"ip"`
+		MAC    string         `json:"mac"`
+		MTU    int            `json:"mtu"`
+		Prefix int            `json:"prefix"`
+		Stun   *relayStunInfo `json:"stun"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
 		return nil, err
 	}
-	return &registerResult{IP: d.IP, MAC: d.MAC, MTU: d.MTU, Stun: d.Stun}, nil
+	return &registerResult{IP: d.IP, MAC: d.MAC, MTU: d.MTU, Prefix: d.Prefix, Stun: d.Stun}, nil
 }
 
 // UpdateEndpoints repeats the PUT .../nodes/{nid} call, reporting the NAT type and

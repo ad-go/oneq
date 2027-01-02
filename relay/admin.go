@@ -9,19 +9,20 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
-	"os"
-	"path/filepath"
-	"log"
-	"encoding/base64"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"oneqrelay/exportcrypto"
@@ -77,6 +78,9 @@ type adminConfig struct {
 	// where the first accepted code is recorded; empty = the secret is never shown (given by -admin-totp-secret)
 	enrollFile string
 	store      *Store // community accounts
+	// the last TOTP step used, when there is no store to keep it (totp_used.go)
+	totpMu   sync.Mutex
+	totpLast int64
 }
 
 // directAccess reports a login made straight to a private address of this host (mesh or LAN), not
@@ -174,9 +178,20 @@ func handleAdminLogin(cfg *adminConfig, guard *loginGuard) http.HandlerFunc {
 				json.NewEncoder(w).Encode(out)
 				return
 			}
-			if totpMatch(cfg.totpSecret, body.Totp, time.Now(), -1) < 0 {
+			step := totpMatch(cfg.totpSecret, body.Totp, time.Now(), -1)
+			if step < 0 {
 				guard.failure(key)
 				http.Error(w, "invalid TOTP code", http.StatusUnauthorized)
+				return
+			}
+			fresh, err := cfg.useTOTPStep(step)
+			if err != nil {
+				http.Error(w, "storage error", http.StatusInternalServerError)
+				return
+			}
+			if !fresh {
+				guard.failure(key)
+				http.Error(w, totpUsedMessage, http.StatusUnauthorized)
 				return
 			}
 			if !cfg.enrolled() {
@@ -676,7 +691,7 @@ func handleAdminUserAdd(store *Store, reserved ...string) http.HandlerFunc {
 		comm := req.PathValue("comm")
 		var body struct {
 			User, Password, Role string
-			MaxNodes              *int `json:"max_nodes"`
+			MaxNodes             *int `json:"max_nodes"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			http.Error(w, "bad body", http.StatusBadRequest)
@@ -904,8 +919,8 @@ func handleAdminComm(store *Store, reg *registry, protected ...string) http.Hand
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"reservations": reservations,
-			"protected": slices.Contains(protected, comm),
-			"name": comm, "subnet": c.Subnet, "mtu": c.MTU, "max_nodes": c.MaxNodes,
+			"protected":    slices.Contains(protected, comm),
+			"name":         comm, "subnet": c.Subnet, "mtu": c.MTU, "max_nodes": c.MaxNodes,
 			"users": usersOut, "nodes": nodesOut, "routes": routesJSON(routes),
 		})
 	}
