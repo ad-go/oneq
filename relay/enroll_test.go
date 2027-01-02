@@ -42,6 +42,9 @@ func TestEnrollmentIsUsedOnceAndExpires(t *testing.T) {
 	if !enrollFileRe.MatchString("oneq-client-windows-x64~relay.example+8443~" + secret + ".msi") {
 		t.Fatal("the file name does not match")
 	}
+	if made["page"] != "https://relay.example:8443/enroll#"+secret {
+		t.Fatalf("page %v", made["page"])
+	}
 	code, got := do("/v1/enroll", `{"code":"`+secret+`"}`)
 	s, _ := got["settings"].(map[string]any)
 	if code != 200 || s["user"] != "ana" || s["community"] != "home" || s["name"] != "laptop" || s["password"] != nil {

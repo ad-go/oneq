@@ -495,14 +495,13 @@ func buildNodeSettings(r *NodeRecord, comm, nid string, fpm *fedPeerManager, hos
 
 // handleAdminExportNode sets a fresh password on the node's owning account (the admin page never
 // has the real one — only its scrypt hash is stored, see auth.go) and returns the full, ready-to-
-// import settings file, encrypted under a second, export-only passphrase (exportcrypto.Encrypt) so
-// the real account password never leaves the relay in the clear. Decrypt with decrypt-export.
+// import settings file, encrypted with that same password (exportcrypto.Encrypt), which is what a
+// client asks for when it imports it; the password never leaves the relay in the clear.
 func handleAdminExportNode(store *Store, fpm *fedPeerManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		comm, nid := req.PathValue("comm"), req.PathValue("nid")
 		var body struct {
-			AccountPassword  string `json:"account_password"`
-			ExportPassphrase string `json:"export_passphrase"`
+			AccountPassword string `json:"account_password"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -510,10 +509,6 @@ func handleAdminExportNode(store *Store, fpm *fedPeerManager) http.HandlerFunc {
 		}
 		if len(body.AccountPassword) < 8 {
 			http.Error(w, "account password must have at least 8 characters", http.StatusBadRequest)
-			return
-		}
-		if len(body.ExportPassphrase) < exportcrypto.MinPassLen {
-			http.Error(w, fmt.Sprintf("export passphrase must have at least %d characters", exportcrypto.MinPassLen), http.StatusBadRequest)
 			return
 		}
 		r, err := store.GetNode(comm, nid)
@@ -540,7 +535,7 @@ func handleAdminExportNode(store *Store, fpm *fedPeerManager) http.HandlerFunc {
 			http.Error(w, "encode error", http.StatusInternalServerError)
 			return
 		}
-		envelope, err := exportcrypto.Encrypt(body.ExportPassphrase, plaintext)
+		envelope, err := exportcrypto.Encrypt(body.AccountPassword, plaintext)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -936,6 +931,23 @@ const adminCSP = "default-src 'none'; script-src 'self'; style-src 'self'; font-
 
 func handleAdminPage() http.HandlerFunc {
 	page, err := adminFiles.ReadFile("static/index.html")
+	if err != nil {
+		panic(err)
+	}
+	return func(w http.ResponseWriter, req *http.Request) {
+		h := w.Header()
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Content-Security-Policy", adminCSP)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-store")
+		w.Write(page)
+	}
+}
+
+// handleDevicePage serves /enroll#code, where a setup code's QR leads (the code never reaches the server).
+func handleDevicePage() http.HandlerFunc {
+	page, err := adminFiles.ReadFile("static/device.html")
 	if err != nil {
 		panic(err)
 	}

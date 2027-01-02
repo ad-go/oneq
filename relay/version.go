@@ -8,8 +8,8 @@ package main
 // proof of possession, runtime federation peers, post-quantum TLS, and registry replication
 // between relays. The admin page has a dedicated node-edit view (name/owner/IP/MAC plus exit-node/
 // routed-network management) and an encrypted client-install export (exportcrypto, decrypt-export)
-// that sets a fresh account password and bundles it with the node's settings, encrypted under a
-// separate export passphrase.
+// that sets a fresh account password and bundles it with the node's settings, encrypted with
+// that password.
 //
 // "add node" (reserve.go) reserves a name, account and address and downloads the settings file for
 // the new device.
@@ -59,4 +59,4 @@ package main
 // 0.13.1: the enrollment is recorded beside the database (the TOTP directory is read-only under systemd).
 // 0.14.0: community accounts log in to /admin (own community only, own TOTP).
 // 0.15.0: the program is called oneqrelay; /admin has a Downloads page.
-const Version = "0.17.0"
+const Version = "0.18.0"

@@ -167,7 +167,7 @@ Dacă ai dat `-admin-approvers`, butonul **Log in with a oneq client** trimite o
 În tabul **Users** al comunității, butonul cu telefon (**Add a device**) face un cod pentru userul respectiv. Codul merge o singură dată, 24 de ore, doar pe releul care l-a emis, și nu conține parola: userul o tastează.
 
 - **Windows:** descarcă **Windows installer with the code** și instalează-l fără să redenumești fișierul (codul este în nume). La prima pornire aplicația întreabă dacă acceptă setările de la releul respectiv. Merge numai pe un calculator neconfigurat.
-- **Android și macOS:** copiază linkul `oneq://…` (pe telefon îl poți lua scanând codul QR cu camera) și apasă **Paste from clipboard** în oneq.
+- **Android și macOS:** trimite userului adresa paginii de înrolare (`https://releu/enroll#cod`) sau lasă-l să scaneze codul QR. Pagina oferă instalarea clientului și butonul **Open in oneq**; aplicația cere confirmarea releului. Alternativ: copiază linkul și apasă **Paste from clipboard** în oneq.
 - **Linux:** `oneqclient enroll oneq://…` afișează setările și comanda de instalare a serviciului.
 
 Releul trebuie să aibă un certificat public (de exemplu Let's Encrypt). Acceptă un cod numai de la administratorul tău: releul din link îți alege rețeaua.
@@ -177,7 +177,7 @@ Releul trebuie să aibă un certificat public (de exemplu Let's Encrypt). Accept
 - Un dispozitiv care se anunță fără cont apare la **Pending**: alegi userul și numele, apoi îl aprobi.
 - **Add node** rezervă un nume și o adresă și descarcă fișierul de setări, criptat cu parola userului.
 - La editarea unui nod: nume, proprietar, IP, MAC, **Exit node**, rețelele rutate prin el și trimiterea unei configurații către nodul conectat.
-- Butonul de descărcare setează o parolă nouă userului și criptează fișierul cu o a doua frază; se decriptează cu `decrypt-export` (din sursă: `go run ./decrypt-export intrare iesire`).
+- Butonul de descărcare setează o parolă nouă userului și criptează fișierul cu ea; clientul o cere la **Import**.
 
 ## 4. Clienți
 

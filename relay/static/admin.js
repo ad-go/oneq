@@ -177,12 +177,12 @@ function addNode(c) {
 }
 
 function exportNode(c, n) {
-  const pw = password(), phrase = password();
+  const pw = password();
   openDialog('Settings for ' + (n.name || n.id.slice(0, 8)), 'download', [
-    h('div', {class: 'alert alert-warning small'}, 'Sets a new password on the account "' + n.owner + '": every device of that account has to use it afterwards. The file is encrypted with the second passphrase (open it with decrypt-export).'),
-    field('New account password (min 8)', pw), field('File passphrase (min 8)', phrase),
+    h('div', {class: 'alert alert-warning small'}, 'Sets a new password on the account "' + n.owner + '": every device of that account has to use it afterwards. The file is encrypted with it: the client asks for it at import.'),
+    field('New account password (min 8)', pw),
   ], [], {label: 'Download', icon: 'download', run: async () => {
-    const r = await api('POST', cpath(c.name, '/nodes/' + n.id + '/export'), {account_password: pw.value, export_passphrase: phrase.value});
+    const r = await api('POST', cpath(c.name, '/nodes/' + n.id + '/export'), {account_password: pw.value});
     download(await r.blob(), 'oneq-settings-' + n.id.slice(0, 8) + '.enc.json');
     closeDialog();
     await refresh();
@@ -299,16 +299,24 @@ function enrollDevice(c, u) {
   }});
 }
 function showEnrollment(u, r) {
-  const value = text(r.link, {readOnly: true, class: 'form-control w-100 mono'});
-  const copy = () => navigator.clipboard.writeText(r.link).then(() => toast('Copied'), () => value.select());
+  const value = text(r.page, {readOnly: true, class: 'form-control w-100 mono'});
+  const copy = () => navigator.clipboard.writeText(r.page).then(() => toast('Copied'), () => value.select());
   openDialog('Setup code for ' + u.user, 'qr-code', [
     h('div', {class: 'alert alert-warning small'}, 'Shown only now. Whoever has it can set one device up with this account\'s settings.'),
-    r.windows ? h('p', {}, h('a', {class: 'btn btn-success', href: r.windows}, icon('windows'), ' Windows installer with the code'),
-      h('div', {class: 'small text-secondary mt-1'}, 'Do not rename the file: the code is in its name.')) : null,
-    h('p', {class: 'mb-1'}, 'Android and Mac: copy the link (a phone can scan the QR code with its camera), then "Paste from clipboard" in oneq. Linux: oneqclient enroll <link>.'),
-    field('Link', value),
-    h('div', {class: 'text-center'}, h('img', {src: r.qr, alt: 'QR code of the link', class: 'img-fluid'})),
-  ], [button('primary', 'clipboard', 'Copy the link', copy)]);
+    r.windows ? h('div', {class: 'mb-3'},
+      h('div', {class: 'row row-cols-3 g-2'}, [
+        ['windows', 'Windows, with the code', r.windows],
+        ['android2', 'Android', downloadURL + 'oneq-client-android-arm64.apk'],
+        ['apple', 'Mac Intel', downloadURL + 'oneq-client-macos-x64.tar.gz'],
+        ['apple', 'Mac Apple silicon', downloadURL + 'oneq-client-macos-arm64.tar.gz'],
+        ['ubuntu', 'Linux (Debian)', downloadURL + 'oneqclient_amd64.deb'],
+      ].map(([ico, label, href]) => h('div', {class: 'col'}, h('a', {class: 'btn btn-outline-primary w-100 h-100 d-flex flex-column align-items-center', href, rel: 'noopener noreferrer'},
+        h('i', {class: 'bi bi-' + ico + ' fs-2'}), h('span', {class: 'small'}, label))))),
+      h('div', {class: 'small text-secondary mt-1'}, 'Do not rename the Windows file: the code is in its name.')) : null,
+    h('p', {class: 'mb-1'}, 'Send this address to the user, or let the phone scan the QR code: the page has the installer and "Open in oneq".'),
+    field('Setup page', value),
+    h('div', {class: 'text-center'}, h('img', {src: r.qr, alt: 'QR code of the setup page', class: 'img-fluid'})),
+  ], [button('primary', 'clipboard', 'Copy the address', copy)]);
 }
 async function setDisabled(c, u, disabled) {
   try {

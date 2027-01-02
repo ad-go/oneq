@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -15,6 +16,23 @@ class MainActivity : FlutterActivity() {
     private val vpnRequest = 7001
     private var pendingStart: Pair<String, Boolean>? = null
     private var pendingResult: MethodChannel.Result? = null
+    private var pendingLink: String? = null // a oneq:// link the UI has not asked about yet
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) keepLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        keepLink(intent)
+    }
+
+    private fun keepLink(i: Intent?) {
+        // reopening from the recent apps replays the old intent: that link was already handled
+        if (i?.action != Intent.ACTION_VIEW || i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (i.data?.scheme == "oneq") pendingLink = i.data.toString()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -70,6 +88,10 @@ class MainActivity : FlutterActivity() {
                 "minimizeToBackground" -> {
                     moveTaskToBack(true)
                     result.success(null)
+                }
+                "takeLink" -> {
+                    result.success(pendingLink)
+                    pendingLink = null
                 }
                 else -> result.notImplemented()
             }

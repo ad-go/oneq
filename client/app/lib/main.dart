@@ -233,23 +233,51 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _password = TextEditingController();
   OneqController get c => controller;
 
   @override
   void initState() {
     super.initState();
-    // first start: nothing to show here yet, go straight to the import
-    if (!c.settings.isConfigured) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _firstStart());
-    }
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      // first start: nothing to show here yet, go straight to the setup
+      if (!await _openedByLink() && !c.settings.isConfigured) await _firstStart();
+    });
     _password.text = c.password;
     c.addListener(_changed);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_openedByLink());
+  }
+
+  /// Android: a oneq:// link that opened the app, or brought it forward. True when there was one.
+  Future<bool> _openedByLink() async {
+    if (!Platform.isAndroid) return false;
+    final link = await OneqController.vpn.invokeMethod<String>('takeLink');
+    final relay = link == null ? null : enrollRelay(link);
+    if (relay == null || !mounted) return false;
+    navigatorKey.currentState?.popUntil((r) => r.isFirst);
+    if (await confirmEnrollment(context, relay, replaces: c.settings.isConfigured)) await _setUp(link!);
+    return true;
+  }
+
+  Future<void> _setUp(String link) async {
+    try {
+      await c.enroll(link);
+      c.error = null;
+    } catch (e) {
+      c.error = e is FormatException ? e.message : '$e';
+    }
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     c.removeListener(_changed);
     super.dispose();
   }
@@ -263,15 +291,8 @@ class _HomePageState extends State<HomePage> {
     final installer = await installerEnrollment();
     if (!mounted) return;
     if (installer != null && await confirmEnrollment(context, enrollRelay(installer)!)) {
-      try {
-        await c.enroll(installer);
-        if (mounted) setState(() {});
-        return;
-      } catch (e) {
-        c.error = e is FormatException ? e.message : '$e';
-        if (mounted) setState(() {});
-        return;
-      }
+      await _setUp(installer);
+      return;
     }
     if (mounted) await _openSettings();
   }

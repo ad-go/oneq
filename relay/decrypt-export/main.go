@@ -24,7 +24,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Fprint(os.Stderr, "export passphrase: ")
+	fmt.Fprint(os.Stderr, "account password: ")
 	passphrase, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "read passphrase:", err)

@@ -103,13 +103,15 @@ func handleAdminEnroll(store *Store) http.HandlerFunc {
 			return
 		}
 		link := "oneq://" + req.Host + "/" + code
-		img, err := qr.Encode(link, qr.M)
+		// the QR leads to a page any camera can open; it offers the installer and the link
+		page := "https://" + req.Host + "/enroll#" + code
+		img, err := qr.Encode(page, qr.M)
 		if err != nil {
 			http.Error(w, "cannot draw the code", http.StatusInternalServerError)
 			return
 		}
 		img.Scale = 5
-		out := map[string]any{"link": link, "qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(img.PNG()),
+		out := map[string]any{"link": link, "page": page, "qr": "data:image/png;base64," + base64.StdEncoding.EncodeToString(img.PNG()),
 			"expires_in": int(enrollTTL.Seconds()), "windows": ""}
 		if downloadURL != "" {
 			out["windows"] = "/enroll/dl/oneq-client-windows-x64~" + strings.Replace(req.Host, ":", "+", 1) + "~" + code + ".msi"

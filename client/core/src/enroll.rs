@@ -28,6 +28,11 @@ pub fn parse(text: &str) -> Option<(String, String)> {
             let (h, c) = rest.split_once('/')?;
             (h.to_string(), c.to_string())
         }
+        // the address of the relay's setup page is as good as the link
+        None if t.starts_with("https://") => {
+            let (h, c) = t.strip_prefix("https://")?.split_once("/enroll#")?;
+            (h.to_string(), c.to_string())
+        }
         None => {
             let file = t.rsplit(['/', '\\']).next()?;
             let mut parts = file.split('~').skip(1);
@@ -76,6 +81,7 @@ mod tests {
     fn reads_a_link_and_an_installer_name() {
         let want = Some(("x.example".to_string(), CODE.to_string()));
         assert_eq!(parse(&format!(" oneq://x.example/{CODE}\n")), want);
+        assert_eq!(parse(&format!("https://x.example/enroll#{CODE}")), want);
         assert_eq!(parse(&format!(r"C:\Users\a~b\Downloads\oneq-client-windows-x64~x.example~{CODE} (1).msi")), want);
         assert_eq!(parse(&format!("oneq-client-windows-x64~r.example+8443~{CODE}.msi")).unwrap().0, "r.example:8443");
     }

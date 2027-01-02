@@ -207,7 +207,7 @@ func TestAdminExportNodeSetsPasswordAndEncrypts(t *testing.T) {
 	}
 
 	h := handleAdminExportNode(s, nil)
-	body := `{"account_password":"brand-new-pw","export_passphrase":"export-pass-123"}`
+	body := `{"account_password":"brand-new-pw"}`
 	req := httptest.NewRequest("POST", "/admin/api/c/oneq/nodes/"+testNodeID+"/export", strings.NewReader(body))
 	req.Host = "x.1q.ro"
 	req.SetPathValue("comm", "oneq")
@@ -232,7 +232,7 @@ func TestAdminExportNodeSetsPasswordAndEncrypts(t *testing.T) {
 		t.Fatal("the real password appears in clear in the HTTP response")
 	}
 
-	plaintext, err := exportcrypto.Decrypt("export-pass-123", rec.Body.Bytes())
+	plaintext, err := exportcrypto.Decrypt("brand-new-pw", rec.Body.Bytes())
 	if err != nil {
 		t.Fatalf("decrypt: %v", err)
 	}
@@ -266,8 +266,8 @@ func TestAdminExportNodeRejectsShortPasswords(t *testing.T) {
 
 	h := handleAdminExportNode(s, nil)
 	for _, body := range []string{
-		`{"account_password":"short","export_passphrase":"export-pass-123"}`,
-		`{"account_password":"brand-new-pw","export_passphrase":"short"}`,
+		`{"account_password":"short"}`,
+		`{}`,
 	} {
 		req := httptest.NewRequest("POST", "/admin/api/c/oneq/nodes/"+testNodeID+"/export", strings.NewReader(body))
 		req.SetPathValue("comm", "oneq")

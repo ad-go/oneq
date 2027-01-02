@@ -374,6 +374,7 @@ func runRelay(addr, origin, secretHex, secretFile, dbPath, masterKeyFile, commun
 		mux.HandleFunc("POST /admin/api/c/{comm}/users", scoped(handleAdminUserAdd(store)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/users/bulk", scoped(handleAdminUserBulk(store)))
 		mux.HandleFunc("POST /admin/api/c/{comm}/users/{user}/enroll", scoped(handleAdminEnroll(store)))
+		mux.HandleFunc("GET /enroll", handleDevicePage())
 		mux.HandleFunc("POST /v1/enroll", rateLimited(rl, handleEnroll(store, fpm)))
 		mux.HandleFunc("GET /enroll/dl/{file}", rateLimited(rl, handleEnrollDownload(store)))
 		mux.HandleFunc("PUT /admin/api/c/{comm}/users/{user}", scoped(handleAdminUserEdit(store, protected...)))

@@ -2,7 +2,7 @@ import Cocoa
 
 // Version shown in the window titles. Single source for this app; keep equal to the crate version
 // (client/core/Cargo.toml) and the Flutter pubspec, which are the project's canonical version numbers.
-let oneqVersion = "0.0.13"
+let oneqVersion = "0.0.14"
 
 // MARK: - FlippedView (top→bottom layout in scroll views)
 class FlippedView: NSView { override var isFlipped: Bool { true } }
@@ -331,9 +331,12 @@ final class SettingsVC: NSViewController {
     }
 
     /// A one-time link from /admin: the user agrees to the relay it names, then it is traded for the settings.
-    private func enroll(_ link: String) {
+    func enroll(_ link: String) {
         let a = NSAlert(); a.messageText = "Set up this device?"
-        a.informativeText = "The settings come from the relay \(link.dropFirst(7).split(separator: "/").first ?? "")\n\nAccept only if your administrator gave you this."
+        let url = URLComponents(string: link)
+        let relay = (url?.host ?? "?") + (url?.port.map { ":\($0)" } ?? "")
+        let replaces = state.settings.configured ? "They replace the ones this Mac has now. " : ""
+        a.informativeText = "The settings come from the relay \(relay)\n\n\(replaces)Accept only if your administrator gave you this."
         a.addButton(withTitle: "Set up"); a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }
         api.post("api/enroll", ["link": link]) { [weak self] resp in
@@ -348,7 +351,7 @@ final class SettingsVC: NSViewController {
 
     private func importText(_ text: String) {
         let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if link.hasPrefix("oneq://") { enroll(link); return }
+        if link.hasPrefix("oneq://") || (link.hasPrefix("https://") && link.contains("/enroll#")) { enroll(link); return }
         var pass = passwordField.stringValue
         if pass.isEmpty {
             let a = NSAlert(); a.messageText = "Password the file was encrypted with"
@@ -1164,6 +1167,7 @@ final class MainVC: NSViewController {
 // MARK: - App
 class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
+    private var pendingLink: String? // a oneq:// link that arrived before the window
     func applicationDidFinishLaunching(_ n: Notification) {
         guard OneqAPI().base != nil else {
             let a = NSAlert(); a.messageText = "oneq not running"
@@ -1174,6 +1178,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.setContentSize(NSSize(width: 480, height: 700)); window.minSize = NSSize(width: 380, height: 500)
         window.setFrameAutosaveName("OneqUI"); window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        openPendingLink()
+    }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let u = urls.first(where: { $0.scheme == "oneq" }) else { return }
+        pendingLink = u.absoluteString
+        if window != nil { openPendingLink() }
+    }
+    private func openPendingLink() {
+        guard let link = pendingLink, let root = window.contentViewController as? RootVC else { return }
+        pendingLink = nil
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async { root.showSettings(); root.settVC.enroll(link) }
     }
     // closing the window only hides it, as on Windows: the password stays in memory and a login request can show it
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
