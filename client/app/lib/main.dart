@@ -11,6 +11,7 @@ import 'autostart.dart';
 import 'controller.dart';
 import 'core.dart';
 import 'egress.dart';
+import 'enroll.dart';
 import 'settings_page.dart';
 import 'approval_card.dart';
 import 'update_banner.dart';
@@ -241,9 +242,7 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     // first start: nothing to show here yet, go straight to the import
     if (!c.settings.isConfigured) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _openSettings();
-      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _firstStart());
     }
     _password.text = c.password;
     c.addListener(_changed);
@@ -257,6 +256,24 @@ class _HomePageState extends State<HomePage> {
 
   void _changed() {
     if (mounted) setState(() {});
+  }
+
+  /// A code in the installer's name sets the device up; without one the settings are opened.
+  Future<void> _firstStart() async {
+    final installer = await installerEnrollment();
+    if (!mounted) return;
+    if (installer != null && await confirmEnrollment(context, enrollRelay(installer)!)) {
+      try {
+        await c.enroll(installer);
+        if (mounted) setState(() {});
+        return;
+      } catch (e) {
+        c.error = e is FormatException ? e.message : '$e';
+        if (mounted) setState(() {});
+        return;
+      }
+    }
+    if (mounted) await _openSettings();
   }
 
   Future<void> _openSettings() async {

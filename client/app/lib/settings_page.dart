@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'controller.dart';
 import 'autostart.dart';
 import 'desktop_service.dart';
+import 'enroll.dart';
 import 'egress.dart';
 
 /// Settings window: only the import until the connection is set up; then the details, the export and the background service.
@@ -132,6 +133,14 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final text = await source();
       if (text == null || text.trim().isEmpty) return;
+      final relay = enrollRelay(text);
+      if (relay != null) {
+        if (!mounted || !await confirmEnrollment(context, relay)) return;
+        final msg = await c.enroll(text.trim());
+        _fillForm();
+        _say(msg);
+        return;
+      }
       _readForm();
       final passphrase = c.password.isNotEmpty ? c.password : await _askPassword();
       if (passphrase == null) return;
@@ -193,6 +202,10 @@ class _SettingsPageState extends State<SettingsPage> {
           OutlinedButton.icon(
               onPressed: _locked ? null : () => _import(_readClipboard), icon: const Icon(Icons.paste), label: const Text('Paste from clipboard')),
         ]),
+        const Padding(
+          padding: EdgeInsets.only(top: 12),
+          child: Text('A settings file, or the enrollment link (oneq://…) from your administrator.'),
+        ),
         if (_note != null) _noteText(cs),
       ]);
 

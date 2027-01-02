@@ -536,6 +536,16 @@ class OneqController extends ChangeNotifier {
   }
 
   /// Returns a human-readable summary of what was imported; throws [FormatException] for a bad file.
+  /// Takes over the settings an enrollment link stands for; the password stays for the user to type.
+  Future<String> enroll(String link) async {
+    if (active) throw const FormatException('Disconnect before setting up again.');
+    final m = jsonDecode(await OneqCore.enroll(link)) as Map<String, dynamic>;
+    settings = Settings.fromJson((m['settings'] as Map).cast<String, dynamic>());
+    await save();
+    notifyListeners();
+    return 'This device is set up. Type your password and connect.';
+  }
+
   Future<String> importJson(String text, String passphrase) async {
     if (active) throw const FormatException('Disconnect before importing settings.');
     final plain = await OneqCore.settingsCrypt(passphrase, text, encrypt: false);

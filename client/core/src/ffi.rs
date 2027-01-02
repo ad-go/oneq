@@ -254,6 +254,15 @@ pub extern "C" fn oneq_settings_decrypt_json(pass: *const c_char, text: *const c
     })
 }
 
+/// The settings a one-time enrollment code stands for (see enroll.rs), same result shape.
+#[no_mangle]
+pub extern "C" fn oneq_enroll_json(link: *const c_char) -> *mut c_char {
+    text_result(match cstr(link) {
+        Some(l) => crate::enroll::fetch_blocking(&l),
+        None => Err(anyhow::anyhow!("missing input")),
+    })
+}
+
 /// Reads a secret file of the app (sealing it if it is still plain): `{"ok":true,"text"}`. Free with `oneq_free_string`.
 #[no_mangle]
 pub extern "C" fn oneq_secret_read_json(path: *const c_char) -> *mut c_char {

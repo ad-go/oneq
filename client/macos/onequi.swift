@@ -2,7 +2,7 @@ import Cocoa
 
 // Version shown in the window titles. Single source for this app; keep equal to the crate version
 // (client/core/Cargo.toml) and the Flutter pubspec, which are the project's canonical version numbers.
-let oneqVersion = "0.0.12"
+let oneqVersion = "0.0.13"
 
 // MARK: - FlippedView (top→bottom layout in scroll views)
 class FlippedView: NSView { override var isFlipped: Bool { true } }
@@ -330,7 +330,25 @@ final class SettingsVC: NSViewController {
         }
     }
 
+    /// A one-time link from /admin: the user agrees to the relay it names, then it is traded for the settings.
+    private func enroll(_ link: String) {
+        let a = NSAlert(); a.messageText = "Set up this device?"
+        a.informativeText = "The settings come from the relay \(link.dropFirst(7).split(separator: "/").first ?? "")\n\nAccept only if your administrator gave you this."
+        a.addButton(withTitle: "Set up"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        api.post("api/enroll", ["link": link]) { [weak self] resp in
+            guard let self = self else { return }
+            guard let sj = resp?["settings"] as? [String:Any] else {
+                self.say("Setup failed: \(resp?["error"] as? String ?? "oneqclient is not running")", error: true); return
+            }
+            self.state.settings = OSettings.fromJSON(sj)
+            self.fillForm(); self.say(resp?["message"] as? String ?? "Set up."); self.onChanged?()
+        }
+    }
+
     private func importText(_ text: String) {
+        let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if link.hasPrefix("oneq://") { enroll(link); return }
         var pass = passwordField.stringValue
         if pass.isEmpty {
             let a = NSAlert(); a.messageText = "Password the file was encrypted with"

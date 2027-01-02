@@ -162,7 +162,17 @@ Dacă ai dat `-admin-approvers`, butonul **Log in with a oneq client** trimite o
 
 **Mai mulți useri deodată** (administratorul de releu sau al comunității): în fila Users, **Add many users**. Alegi prefixul, numărul (cel mult 200), rolul și numărul de noduri; releul face numele (`pc-001`, `pc-002`…) și parolele și le arată o singură dată. **Download CSV**, dă fiecăruia linia lui, apoi șterge fișierul.
 
-### 3.3 Noduri
+### 3.3 Dispozitiv nou cu cod de unică folosință
+
+În tabul **Users** al comunității, butonul cu telefon (**Add a device**) face un cod pentru userul respectiv. Codul merge o singură dată, 24 de ore, doar pe releul care l-a emis, și nu conține parola: userul o tastează.
+
+- **Windows:** descarcă **Windows installer with the code** și instalează-l fără să redenumești fișierul (codul este în nume). La prima pornire aplicația întreabă dacă acceptă setările de la releul respectiv. Merge numai pe un calculator neconfigurat.
+- **Android și macOS:** copiază linkul `oneq://…` (pe telefon îl poți lua scanând codul QR cu camera) și apasă **Paste from clipboard** în oneq.
+- **Linux:** `oneqclient enroll oneq://…` afișează setările și comanda de instalare a serviciului.
+
+Releul trebuie să aibă un certificat public (de exemplu Let's Encrypt). Acceptă un cod numai de la administratorul tău: releul din link îți alege rețeaua.
+
+### 3.4 Noduri
 
 - Un dispozitiv care se anunță fără cont apare la **Pending**: alegi userul și numele, apoi îl aprobi.
 - **Add node** rezervă un nume și o adresă și descarcă fișierul de setări, criptat cu parola userului.

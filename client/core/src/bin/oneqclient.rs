@@ -187,6 +187,25 @@ async fn main() -> Result<()> {
             println!("key file {key}\nnode_id {}", hex::encode(id.node_id()));
             Ok(())
         }
+        // a new device: trades the link from /admin for the settings and says how to start with them
+        "enroll" => {
+            let link = args.next().context("usage: oneqclient enroll oneq://relay/code")?;
+            let v: serde_json::Value = serde_json::from_str(&oneq_core::enroll::fetch(&link).await?)?;
+            let s = &v["settings"];
+            let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
+            let mut cmd = String::from("sudo oneqclient service install");
+            for r in s["relays"].as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
+                cmd.push_str(&format!(" --relay '{r}'"));
+            }
+            cmd.push_str(&format!(" --community '{}' --user '{}'", text("community"), text("user")));
+            if !text("name").is_empty() {
+                cmd.push_str(&format!(" --name '{}'", text("name")));
+            }
+            cmd.push_str(" --accept-routes --password-file FILE");
+            println!("{}", serde_json::to_string_pretty(s)?);
+            println!("\nPut your password in FILE (mode 600), then run:\n  {cmd}");
+            Ok(())
+        }
         "up" => {
             let a = parse(args)?;
             tracing_subscriber::fmt()

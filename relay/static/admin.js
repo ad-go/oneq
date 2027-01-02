@@ -271,6 +271,7 @@ function usersTable(c) {
       h('td', {}, u.disabled ? badge('secondary', 'slash-circle', 'disabled') : badge('success', 'check-lg', 'active'),
         u.totp ? badge('primary', 'shield-lock', '2FA') : null),
       h('td', {class: 'actions'},
+        c.name === '' ? null : iconBtn('success', 'phone', 'Add a device: one-time setup code', () => enrollDevice(c, u), locked || u.disabled),
         iconBtn('primary', 'pencil', 'Edit', () => userForm(c, u), locked),
         iconBtn('secondary', 'key', 'Reset password', () => passwordForm(c, u), locked),
         iconBtn('secondary', 'shield-x', 'Reset 2FA: a new QR code at the next login', () => confirmDelete('Reset 2FA',
@@ -286,6 +287,28 @@ function usersTable(c) {
   return [table(c.name === '' ? ['user', 'role', 'state', ''] : ['user', 'role', 'nodes', 'state', ''], rows, 'No users yet: a community needs one before a node can join.'),
     button('outline-success', 'person-plus-fill', 'New user', () => userForm(c, null)),
     c.name === '' ? null : h('span', {class: 'write ms-2'}, button('outline-primary', 'people-fill', 'Add many users', () => bulkForm(c)))];
+}
+function enrollDevice(c, u) {
+  const name = text('', {maxlength: 64, placeholder: 'the computer\'s own name'});
+  openDialog('Add a device for ' + u.user, 'phone', [
+    h('p', {class: 'small text-secondary'}, 'Makes a code that sets one device up: it works once, for 24 hours, and does not contain the password.'),
+    field('Device name (optional)', name),
+  ], [], {label: 'Make the code', icon: 'qr-code', run: async () => {
+    const r = await (await api('POST', cpath(c.name, '/users/' + enc(u.user) + '/enroll'), {name: name.value.trim()})).json();
+    showEnrollment(u, r);
+  }});
+}
+function showEnrollment(u, r) {
+  const value = text(r.link, {readOnly: true, class: 'form-control w-100 mono'});
+  const copy = () => navigator.clipboard.writeText(r.link).then(() => toast('Copied'), () => value.select());
+  openDialog('Setup code for ' + u.user, 'qr-code', [
+    h('div', {class: 'alert alert-warning small'}, 'Shown only now. Whoever has it can set one device up with this account\'s settings.'),
+    r.windows ? h('p', {}, h('a', {class: 'btn btn-success', href: r.windows}, icon('windows'), ' Windows installer with the code'),
+      h('div', {class: 'small text-secondary mt-1'}, 'Do not rename the file: the code is in its name.')) : null,
+    h('p', {class: 'mb-1'}, 'Android and Mac: copy the link (a phone can scan the QR code with its camera), then "Paste from clipboard" in oneq. Linux: oneqclient enroll <link>.'),
+    field('Link', value),
+    h('div', {class: 'text-center'}, h('img', {src: r.qr, alt: 'QR code of the link', class: 'img-fluid'})),
+  ], [button('primary', 'clipboard', 'Copy the link', copy)]);
 }
 async function setDisabled(c, u, disabled) {
   try {

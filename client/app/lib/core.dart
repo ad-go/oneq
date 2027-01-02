@@ -237,6 +237,18 @@ class OneqCore {
     });
   }
 
+  /// The settings file a one-time enrollment link (or installer name) stands for.
+  static Future<String> enroll(String link) => _textCall(() {
+        final lib = _open();
+        final f = lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>), Pointer<Utf8> Function(Pointer<Utf8>)>('oneq_enroll_json');
+        final l = link.toNativeUtf8();
+        try {
+          return jsonDecode(_takeString(lib, f(l))) as Map<String, dynamic>;
+        } finally {
+          malloc.free(l);
+        }
+      });
+
   static Future<String> _textCall(Map<String, dynamic> Function() call) async {
     final r = await Isolate.run(call);
     if (r['ok'] != true) throw FormatException('${r['error']}');

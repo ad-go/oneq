@@ -152,6 +152,13 @@ fn import(c: &UiConfig, text: &str, passphrase: &str) -> Result<(String, Value, 
     Ok((format!("Imported: {}.", parts.join(", ")), s, password))
 }
 
+fn enroll(c: &UiConfig, text: &str) -> Result<Value> {
+    let m: Value = serde_json::from_str(text)?;
+    let s = validate_settings(&m["settings"])?;
+    save_settings(c, &s)?;
+    Ok(s)
+}
+
 // ---------------------------------------------------------------------------------------------------- service
 fn installed() -> bool {
     #[cfg(windows)]
@@ -493,6 +500,13 @@ async fn handle(mut s: TcpStream, token: Arc<String>, cfg: Arc<UiConfig>, port: 
             let r = validate_settings(&body["settings"])
                 .and_then(|st| export(&cfg, &st, body["password"].as_str().unwrap_or(""), body["with_key"] == true));
             json_reply(&mut s, r.map(|t| json!({"text": t}))).await
+        }
+        ("POST", "api/enroll") => {
+            let r = match crate::enroll::fetch(body["link"].as_str().unwrap_or("")).await {
+                Ok(t) => enroll(&cfg, &t),
+                Err(e) => Err(e),
+            };
+            json_reply(&mut s, r.map(|st| json!({"message": "This device is set up. Type your password and connect.", "settings": st}))).await
         }
         ("POST", "api/import") => {
             let r = import(&cfg, body["text"].as_str().unwrap_or(""), body["passphrase"].as_str().unwrap_or(""));

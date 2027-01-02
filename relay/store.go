@@ -135,6 +135,10 @@ func OpenStore(path, keyPath string) (*Store, error) {
 			return nil, fmt.Errorf("migrate nodes: %w", err)
 		}
 	}
+	if _, err := db.Exec(enrollSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("schema: %w", err)
+	}
 	return &Store{db: db, masterKey: masterKey}, nil
 }
 

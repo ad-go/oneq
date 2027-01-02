@@ -39,6 +39,11 @@
       <RegistryValue Root="HKLM" Key="Software\oneq" Name="menu" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
+    <!-- the installer's own path: its name may carry an enrollment code, which the app reads on the first start -->
+    <Component Id="InstallerPath" Directory="INSTALLFOLDER" Guid="*">
+      <RegistryValue Root="HKLM" Key="Software\oneq" Name="installer" Type="string" Value="[OriginalDatabase]" KeyPath="yes" />
+    </Component>
+
     <!-- oneqclient on the command line -->
     <Component Id="PathEntry" Directory="INSTALLFOLDER" Guid="*">
       <Environment Id="PathOneq" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
@@ -62,6 +67,7 @@
     <Feature Id="Main" Title="$(ProductName)" Level="1" AllowAbsent="no" ConfigurableDirectory="INSTALLFOLDER">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentRef Id="MenuShortcut" />
+      <ComponentRef Id="InstallerPath" />
       <Feature Id="PathFeature" Title="Add oneqclient to the PATH" Level="1" AllowAbsent="yes">
         <ComponentRef Id="PathEntry" />
       </Feature>

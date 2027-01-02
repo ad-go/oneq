@@ -6,6 +6,7 @@ pub mod atrest;
 pub mod client;
 pub mod control;
 pub mod egress;
+pub mod enroll;
 pub mod engine;
 pub mod ffi;
 pub mod frag;

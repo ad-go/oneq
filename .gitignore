@@ -46,6 +46,12 @@ credentials*.json*
 **/npn-admin-2fa/
 **/oneq-admin-2fa/
 **/*enrol*
+# source code of the device enrollment, no data
+!relay/enroll.go
+!relay/enroll_test.go
+!client/core/src/enroll.rs
+!client/app/lib/enroll.dart
+!client/app/test/enroll_test.dart
 **/*.pass
 **/proxy.key
 **/.env
